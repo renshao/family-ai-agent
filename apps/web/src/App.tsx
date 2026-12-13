@@ -15,10 +15,12 @@ import { GroupInfoPage } from "./pages/GroupInfo.tsx";
 import { InvitePage } from "./pages/Invite.tsx";
 import { MePage } from "./pages/Me.tsx";
 import { NewGroupPage } from "./pages/NewGroup.tsx";
+import { AgentPersonaPage } from "./pages/parents/AgentPersona.tsx";
 import { ApprovalsPage } from "./pages/parents/Approvals.tsx";
 import { AuditPage } from "./pages/parents/Audit.tsx";
 import { ChildConversationPage } from "./pages/parents/ChildConversation.tsx";
 import { ChildDetailPage } from "./pages/parents/ChildDetail.tsx";
+import { FamilyProfilePage } from "./pages/parents/FamilyProfile.tsx";
 import { FlaggedPage } from "./pages/parents/Flagged.tsx";
 import { MemberSettingsPage } from "./pages/parents/MemberSettings.tsx";
 import { MembersPage } from "./pages/parents/Members.tsx";
@@ -104,6 +106,8 @@ function SignedIn() {
         <Route path="/parents/children/:id/c/:conversationId" element={<ParentsOnly><ChildConversationPage /></ParentsOnly>} />
         <Route path="/parents/members" element={<ParentsOnly admin><MembersPage /></ParentsOnly>} />
         <Route path="/parents/members/:id" element={<ParentsOnly admin><MemberSettingsPage /></ParentsOnly>} />
+        <Route path="/parents/family" element={<ParentsOnly><FamilyProfilePage /></ParentsOnly>} />
+        <Route path="/parents/agent" element={<ParentsOnly><AgentPersonaPage /></ParentsOnly>} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </ChatProvider>
