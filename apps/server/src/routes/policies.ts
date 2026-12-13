@@ -21,11 +21,14 @@ import {
   type MemberPolicyResponse,
   type MyPolicyResponse,
 } from "@family-ai/shared";
+import { eq } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import type { Auth } from "../auth/auth.ts";
 import type { Database } from "../db/client.ts";
 import { PolicyError } from "../policy/errors.ts";
+import { extraTimeExpiry, extraTurnsExpiry } from "../approvals/builtin-handlers.ts";
+import { families } from "../db/schema/index.ts";
 import { createGrant } from "../policy/grants.ts";
 import { loadMemberPolicy, updateMemberPolicy, type MemberPolicy } from "../policy/service.ts";
 import { requireAdmin, requireMember, type AppEnv } from "./context.ts";
@@ -127,13 +130,17 @@ export function policyRoutes(deps: { db: Database; auth: Auth }) {
     if (!parsed.success) return c.json({ error: "invalid_request", issues: parsed.error.issues }, 400);
 
     try {
+      const familyId = c.get("member").familyId;
+      const expiresAt = parsed.data.expiresAt
+        ? new Date(parsed.data.expiresAt)
+        : await defaultGrantExpiry(db, { familyId, userId, kind: parsed.data.kind });
       // Grants change access limits only, never the policy (see policy/grants.ts).
       const grant = await createGrant(db, {
-        familyId: c.get("member").familyId,
+        familyId,
         userId,
         kind: parsed.data.kind,
         amount: parsed.data.amount,
-        expiresAt: new Date(parsed.data.expiresAt),
+        expiresAt,
       });
       const body: GrantResponse = {
         id: grant.id,
@@ -151,4 +158,28 @@ export function policyRoutes(deps: { db: Database; auth: Auth }) {
   });
 
   return app;
+}
+
+/**
+ * When a grant made without an explicit expiry ends, computed in the family's
+ * time zone (not the parent's device clock): extra turns at local midnight,
+ * extra time when tonight's quiet hours end. Same rules as approved requests.
+ *
+ * @throws PolicyError `member_not_found` if the member isn't in the family.
+ */
+async function defaultGrantExpiry(
+  db: Database,
+  input: { familyId: string; userId: string; kind: "extra_turns" | "extra_time" },
+): Promise<Date> {
+  const member = await loadMemberPolicy(db, { familyId: input.familyId, userId: input.userId });
+  const [family] = await db
+    .select({ timezone: families.timezone })
+    .from(families)
+    .where(eq(families.id, input.familyId))
+    .limit(1);
+  const timezone = family?.timezone ?? "UTC";
+  const now = new Date();
+  return input.kind === "extra_turns"
+    ? extraTurnsExpiry(timezone, now)
+    : extraTimeExpiry(timezone, member.config.access.quietHours, now);
 }

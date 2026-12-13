@@ -209,6 +209,27 @@ describe("grants", () => {
     });
   });
 
+  it("picks the expiry in the family's time zone when none is given", async () => {
+    const { admin, kid } = await setup();
+    const path = `/api/policies/members/${kid.id}/grants`;
+    const turns = await request(path, { cookie: admin.cookie, json: { kind: "extra_turns", amount: 5 } });
+    expect(turns.status).toBe(201);
+    const turnsExpiry = new Date(((await turns.json()) as { expiresAt: string }).expiresAt);
+    // Local midnight in the test family's zone (America/Los_Angeles): within the next day.
+    expect(turnsExpiry.getTime()).toBeGreaterThan(Date.now());
+    expect(turnsExpiry.getTime() - Date.now()).toBeLessThanOrEqual(25 * 60 * 60 * 1000);
+    const localTime = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "America/Los_Angeles",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).format(turnsExpiry);
+    expect(localTime).toBe("00:00");
+
+    const time = await request(path, { cookie: admin.cookie, json: { kind: "extra_time", amount: 30 } });
+    expect(time.status).toBe(201);
+  });
+
   it("validates amount and expiry", async () => {
     const { admin, kid } = await setup();
     const path = `/api/policies/members/${kid.id}/grants`;

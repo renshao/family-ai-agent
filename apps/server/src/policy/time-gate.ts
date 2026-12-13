@@ -9,7 +9,7 @@
  * the friendly message instead of replying and records the turn as
  * `blocked_time` (quiet hours) or `blocked_limit` (daily limit or cost cap).
  */
-import { WEEKDAYS, type AccessConfig } from "@family-ai/shared";
+import { DAILY_LIMIT_NOTICE_PREFIX, QUIET_HOURS_NOTICE_PREFIX, WEEKDAYS, type AccessConfig } from "@family-ai/shared";
 import { and, eq, sql } from "drizzle-orm";
 import type { Database, DbOrTx } from "../db/client.ts";
 import { families, usageDaily, users } from "../db/schema/index.ts";
@@ -127,7 +127,7 @@ export function quietHoursStatus(input: {
 function quietHoursMessage(endsAtMinutes: number): string {
   const endHour = Math.floor((endsAtMinutes % MINUTES_PER_DAY) / 60);
   const farewell = endHour < MORNING_ENDS_HOUR ? "see you in the morning!" : "see you then!";
-  return `It's quiet time until ${formatClock(endsAtMinutes)} — ${farewell}`;
+  return `${QUIET_HOURS_NOTICE_PREFIX} ${formatClock(endsAtMinutes)} — ${farewell}`;
 }
 
 /**
@@ -186,7 +186,7 @@ export async function checkTimeGate(
     return {
       allowed: false,
       reason: "daily_limit",
-      message: "You've used all your turns for today. They come back at midnight — see you tomorrow!",
+      message: `${DAILY_LIMIT_NOTICE_PREFIX}. They come back at midnight — see you tomorrow!`,
       until: nextMidnight,
       localDate,
     };

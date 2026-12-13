@@ -73,8 +73,13 @@ export const CreateGrantRequest = z
     kind: z.enum(POLICY_GRANT_KINDS),
     /** Number of turns for `extra_turns`, minutes for `extra_time`. */
     amount: z.number().int().positive(),
-    /** When the grant stops applying (ISO 8601 with offset). Must be in the future, within {@link MAX_GRANT_DAYS}. */
-    expiresAt: z.iso.datetime({ offset: true }),
+    /**
+     * When the grant stops applying (ISO 8601 with offset). Must be in the
+     * future, within {@link MAX_GRANT_DAYS}. Omit it to let the server pick, in
+     * the family's time zone: midnight for extra turns, the end of tonight's
+     * quiet hours for extra time.
+     */
+    expiresAt: z.iso.datetime({ offset: true }).optional(),
   })
   .superRefine((grant, ctx) => {
     const max = grant.kind === "extra_turns" ? MAX_GRANT_EXTRA_TURNS : MAX_GRANT_EXTRA_MINUTES;

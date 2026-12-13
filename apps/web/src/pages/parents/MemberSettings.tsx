@@ -111,21 +111,6 @@ function fieldErrorsFrom(error: ApiError): FieldErrors {
   return result;
 }
 
-/** End of today on this device's clock (the family's time zone, in practice). */
-function endOfToday(): Date {
-  const date = new Date();
-  date.setHours(23, 59, 59, 0);
-  return date;
-}
-
-/** Tomorrow at noon: after tonight's quiet hours have ended, so the extra minutes cover tonight only. */
-function tomorrowNoon(): Date {
-  const date = new Date();
-  date.setDate(date.getDate() + 1);
-  date.setHours(12, 0, 0, 0);
-  return date;
-}
-
 /** "Give extra time now": a grant without a request from the child. */
 function GrantForm(props: { userId: string; name: string }) {
   const [kind, setKind] = useState<PolicyGrantKind>("extra_turns");
@@ -139,8 +124,9 @@ function GrantForm(props: { userId: string; name: string }) {
     setBusy(true);
     setMessage(null);
     try {
-      const expiresAt = (kind === "extra_turns" ? endOfToday() : tomorrowNoon()).toISOString();
-      const body: CreateGrantRequest = { kind, amount, expiresAt };
+      // No expiry: the server picks it in the family's time zone (midnight for
+      // turns, the end of tonight's quiet hours for extra time).
+      const body: CreateGrantRequest = { kind, amount };
       await api(`/api/policies/members/${props.userId}/grants`, { json: body });
       setMessage(
         kind === "extra_turns"

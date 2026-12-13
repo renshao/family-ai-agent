@@ -9,6 +9,7 @@ import { createPushParentNotifier } from "./agent/parent-alerts.ts";
 import { summarizeConversation } from "./agent/summarize.ts";
 import { createAgentRunner } from "./agent/turn.ts";
 import { createApp } from "./app.ts";
+import { createCalendarApprovalHandler } from "./integrations/caldav/approval-handler.ts";
 import { createAuth } from "./auth/auth.ts";
 import { createChatServices } from "./chat/services.ts";
 import { loadConfig } from "./config.ts";
@@ -49,17 +50,15 @@ const hub = new RealtimeHub();
 const llm = createLlmProvider(config);
 if (!llm) console.info("The agent is off (no OPENROUTER_API_KEY configured).");
 
-// Background jobs: rolling conversation summaries need a model, so they only
-// run when one is configured.
-const jobs: RunningJobs | null = llm
-  ? await startJobs(config.DATABASE_URL, {
-      summarize: async (job) => {
-        await summarizeConversation(db, llm, job);
-      },
-      // Weekly parent digests (counts only), pushed to parents Monday morning local time.
-      weeklyDigest: () => runWeeklyDigests(db, createWebPushSend(config)),
-    })
-  : null;
+// Background jobs. They always run: weekly digests need no model. Summaries
+// do, but without a model the agent never runs, so none are requested.
+const jobs: RunningJobs = await startJobs(config.DATABASE_URL, {
+  summarize: async (job) => {
+    if (llm) await summarizeConversation(db, llm, job);
+  },
+  // Weekly parent digests (counts only), pushed to parents Monday morning local time.
+  weeklyDigest: () => runWeeklyDigests(db, createWebPushSend(config)),
+});
 
 // Services behind the agent's tools (web search, calendar, ...), shared with
 // the routes that manage them. Each tool is only offered when the merged
@@ -86,7 +85,17 @@ const chat = createChatServices({
   onUserMessage: (message, conversation, services) => agent.onUserMessage(message, conversation, services),
 });
 if (!chat.notifier.enabled) console.info("Web push is disabled (no VAPID keys configured).");
-const app = createApp({ db, auth, config, chat, tools: toolServices });
+const app = createApp({
+  db,
+  auth,
+  config,
+  chat,
+  tools: toolServices,
+  // What approving each kind of request does, beyond the built-in extra-time
+  // and handle-change handlers: an approved calendar proposal is written to
+  // the family calendar.
+  approvalHandlers: { calendar_event: createCalendarApprovalHandler(toolServices) },
+});
 
 const server = serve({ fetch: app.fetch, port: config.PORT }, (info) => {
   console.info(`Server listening on port ${info.port} (public URL ${config.PUBLIC_URL})`);
@@ -110,7 +119,7 @@ function shutdown(signal: string) {
     // stop the job workers and close the pool.
     void agent
       .idle()
-      .then(() => jobs?.stop())
+      .then(() => jobs.stop())
       .then(() => pool.end())
       .then(() => process.exit(0));
   });

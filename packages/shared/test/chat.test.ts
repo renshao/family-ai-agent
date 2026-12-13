@@ -63,3 +63,12 @@ describe("rendering", () => {
     expect(segments[1]).toMatchObject({ id: MIA, target: { handle: "mia" } });
   });
 });
+
+describe("timeGateNoticeKindOf", () => {
+  it("recognizes the quiet-hours and daily-limit notices, but not the cost cap", async () => {
+    const { timeGateNoticeKindOf, QUIET_HOURS_NOTICE_PREFIX, DAILY_LIMIT_NOTICE_PREFIX } = await import("../src/notices.ts");
+    expect(timeGateNoticeKindOf(`${QUIET_HOURS_NOTICE_PREFIX} 7:00 am — see you!`)).toBe("quiet_hours");
+    expect(timeGateNoticeKindOf(`${DAILY_LIMIT_NOTICE_PREFIX}. Bye`)).toBe("daily_limit");
+    expect(timeGateNoticeKindOf("I need a rest for the rest of today.")).toBeNull();
+  });
+});
