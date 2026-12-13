@@ -4,6 +4,7 @@
  * and replacement replies. Uses fake models only; never touches the network.
  */
 import {
+  DEFAULT_MODELS,
   defaultPolicyConfig,
   type EffectivePolicy,
   type ModerationStage,
@@ -314,7 +315,7 @@ describe("moderate()", () => {
     expect(result).toMatchObject({
       verdict: "block",
       failed: false,
-      moderatorModel: "openai/gpt-oss-safeguard-20b",
+      moderatorModel: DEFAULT_MODELS.moderation,
       error: null,
     });
     expect(result.classification?.categories.violence).toBe("medium");

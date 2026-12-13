@@ -12,7 +12,8 @@
     "test": "vitest run",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "node --env-file-if-exists=../../.env src/db/migrate-cli.ts",
-    "bootstrap": "node --env-file-if-exists=../../.env src/cli/bootstrap.ts"
+    "bootstrap": "node --env-file-if-exists=../../.env src/cli/bootstrap.ts",
+    "safety": "node --env-file-if-exists=../../.env safety/run.ts"
   },
   "dependencies": {
     "@better-auth/passkey": "^1.7.30",

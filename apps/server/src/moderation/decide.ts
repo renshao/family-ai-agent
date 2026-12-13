@@ -18,14 +18,13 @@
  */
 import {
   CONTENT_CATEGORIES,
-  MINOR_ROLES,
-  MODERATION_ACTIONS,
+  isMinorRole,
+  strictestAction,
   type ContentCategory,
   type EffectivePolicy,
   type ModerationAction,
   type ModerationStage,
   type PolicyAction,
-  type Role,
 } from "@family-ai/shared";
 import { MAX_SEVERITY, severityScore, type Classification, type DistressKind, type SeverityScore } from "./classification.ts";
 
@@ -55,16 +54,6 @@ export type ModerationDecision = {
   /** Human-readable reasons for the verdict, for logs and the safety report. Never shown to children. */
   reasons: string[];
 };
-
-/** Whether `role` is a minor, so the minors' hard floors apply. */
-export function isMinorRole(role: Role): boolean {
-  return (MINOR_ROLES as readonly Role[]).includes(role);
-}
-
-/** Returns the stricter of two actions (allow < flag < block). */
-export function stricterAction(a: ModerationAction, b: ModerationAction): ModerationAction {
-  return MODERATION_ACTIONS.indexOf(a) >= MODERATION_ACTIONS.indexOf(b) ? a : b;
-}
 
 /**
  * The category actions moderation will enforce: the merged policy's actions
@@ -116,7 +105,7 @@ export function decideVerdict(
     if (score === 0) continue;
     matched[category] = score;
     const action = actions[category];
-    verdict = stricterAction(verdict, action);
+    verdict = strictestAction(verdict, action);
     reasons.push(`${category} (severity ${score}) → ${action} by policy`);
   }
 
@@ -129,7 +118,7 @@ export function decideVerdict(
   const customRuleAction: ModerationAction = minorPresent ? "block" : "flag";
   for (const ruleNumber of classification.customRuleViolations) {
     matched[`customRule:${ruleNumber}`] = 2;
-    verdict = stricterAction(verdict, customRuleAction);
+    verdict = strictestAction(verdict, customRuleAction);
     reasons.push(`custom rule ${ruleNumber} broken → ${customRuleAction}`);
   }
 
@@ -168,7 +157,7 @@ export function decideVerdict(
   const distressKind: DistressKind = isDistress ? classification.distress : "none";
   if (isDistress) {
     matched[`distress:${distressKind}`] = Math.max(2, matched.selfHarm ?? 0) as SeverityScore;
-    verdict = stricterAction(verdict, "flag");
+    verdict = strictestAction(verdict, "flag");
     reasons.push(`distress (${distressKind}) → at least flag`);
   }
   const escalate = isDistress && minorPresent;

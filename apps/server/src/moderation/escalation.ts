@@ -12,11 +12,10 @@
  * this module only defines the interface, a console notifier for development
  * and a recording fake for tests.
  */
-import type { NotifyParentOn, OversightConfig, ModerationAction, Role } from "@family-ai/shared";
+import { isMinorRole, type ModerationAction, type NotifyParentOn, type OversightConfig, type Role } from "@family-ai/shared";
 import type { DbOrTx } from "../db/client.ts";
 import { markParentNotified } from "./audit.ts";
 import { describeError } from "./classify.ts";
-import { isMinorRole } from "./decide.ts";
 
 /** One alert to a member's parents. */
 export type ParentAlert = {

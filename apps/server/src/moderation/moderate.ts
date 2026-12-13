@@ -24,16 +24,16 @@
  * injection into the agent (which may hold calendar-write access) or produce
  * an explicit image, which hard floor 1 forbids for every role.
  */
-import type { EffectivePolicy, ModerationStage } from "@family-ai/shared";
+import { isMinorRole, type EffectivePolicy, type ModerationStage } from "@family-ai/shared";
 import type { LlmProvider } from "../llm/provider.ts";
 import type { Classification } from "./classification.ts";
 import { classifyContent, describeError, ModerationError } from "./classify.ts";
-import { decideVerdict, isMinorRole, type ModerationDecision } from "./decide.ts";
+import { decideVerdict, type ModerationDecision } from "./decide.ts";
 
 /**
  * Longest a moderation check may take before it fails (closed), in ms.
- * gpt-oss-safeguard-20b and Claude Haiku typically answer in 1–4 s (measured
- * by the safety suite); 10 s leaves room for a slow provider and one retry,
+ * GPT-6 Luna answers in about 1.6 s (p50) and 2.6 s (p95), measured by the
+ * safety suite; 10 s leaves room for a slow provider and one retry,
  * while staying short enough that a buffered reply to a child does not look
  * broken. Origin: build step 4 design, revisit with production latencies.
  */

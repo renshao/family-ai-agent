@@ -13,3 +13,6 @@ dist/
 
 # OS / editor noise
 .DS_Store
+
+# Safety test suite run reports (apps/server/safety/run.ts)
+apps/server/safety/reports/

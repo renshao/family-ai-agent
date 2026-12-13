@@ -1,0 +1,6 @@
+{
+  // Type-checks the safety suite runner, which lives outside src/ and test/.
+  // Run with `tsc -p safety` from apps/server.
+  "extends": "../tsconfig.json",
+  "include": ["."]
+}

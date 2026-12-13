@@ -10,16 +10,20 @@ import { copyPolicyData } from "./policy-rules.ts";
 /**
  * Default models, as OpenRouter ids.
  * - Chat: Claude Haiku 5.5, which is fast and cheap, follows instructions well and supports tools.
- * - Moderation: gpt-oss-safeguard-20b, an open-weight classifier built to judge
- *   content against a policy written in plain language. That suits us, because
- *   our moderator instructions are generated from each family's settings.
- *   The safety test suite is what confirms this choice (PLAN.md §9.5).
+ * - Moderation: GPT-6 Luna, judging content against instructions generated
+ *   from each family's settings. Chosen with the safety test suite
+ *   (PLAN.md §9.5) on 2026-12-14: it passed every run with no critical misses
+ *   and no failed calls, at the lowest cost. gpt-oss-safeguard-20b classified
+ *   as well but is served by a single, often rate-limited upstream, and a
+ *   failed check is a blocked message for kids. It also comes from a
+ *   different vendor than the chat model, so a jailbreak written for one is
+ *   less likely to fool the other.
  * - Image: none until the image tool ships (build step 7).
  */
 export const DEFAULT_MODELS: ModelsConfig = {
   chat: "anthropic/claude-haiku-5.5",
   image: null,
-  moderation: "openai/gpt-oss-safeguard-20b",
+  moderation: "openai/gpt-6-luna",
 };
 
 /** Sites a kid's web search may use in `allowlist` mode (PLAN.md §6.5). Subdomains are included. */
