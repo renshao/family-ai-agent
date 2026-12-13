@@ -11,6 +11,9 @@ dist/
 .env.*
 !.env.example
 
+# Generated files (pictures, cached speech) from local runs; see DATA_DIR
+apps/server/data/
+
 # OS / editor noise
 .DS_Store
 

@@ -4,6 +4,7 @@
  * up (each tool's `available`); see `runner.ts`.
  */
 import { createCalendarEventTool, listCalendarEventsTool, proposeCalendarEventTool } from "./calendar.ts";
+import { generateImageTool } from "./image.ts";
 import type { RegisteredTool } from "./types.ts";
 import { webSearchTool } from "./web-search.ts";
 
@@ -13,4 +14,5 @@ export const TOOL_REGISTRY: readonly RegisteredTool[] = [
   listCalendarEventsTool,
   proposeCalendarEventTool,
   createCalendarEventTool,
+  generateImageTool,
 ];

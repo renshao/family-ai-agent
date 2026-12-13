@@ -32,6 +32,10 @@ RUN pnpm install --frozen-lockfile --prod --filter @family-ai/server...
 COPY packages/shared/src packages/shared/src
 COPY apps/server/src apps/server/src
 COPY apps/server/drizzle apps/server/drizzle
+# Generated files (images, cached speech) live here, on the `appdata` volume.
+# Created owned by `node` so the volume starts writable for the server.
+RUN mkdir -p /data && chown node:node /data
+ENV DATA_DIR=/data
 USER node
 WORKDIR /app/apps/server
 EXPOSE 3000

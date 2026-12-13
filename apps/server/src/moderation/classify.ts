@@ -94,7 +94,7 @@ export async function classifyContent(options: ClassifyOptions): Promise<Classif
                 role: "user" as const,
                 content: [
                   { type: "text" as const, text: request.prompt },
-                  { type: "image" as const, image: options.image.data, mediaType: options.image.mediaType },
+                  { type: "file" as const, data: options.image.data, mediaType: options.image.mediaType },
                 ],
               },
             ],

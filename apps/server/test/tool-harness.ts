@@ -19,6 +19,25 @@ import type { RegisteredTool } from "../src/tools/types.ts";
 import { fakeLlm, type FakeAnswer } from "./fake-llm.ts";
 import { createFamily, joinFamily, recordingMailer, sendRequest, testConfig, type TestDatabase } from "./helpers.ts";
 
+/**
+ * Tool services with nothing configured: every tool that needs a service is
+ * unavailable. Tests override the services they exercise.
+ */
+export function noToolServices(overrides: Partial<ToolServices> = {}): ToolServices {
+  return {
+    search: null,
+    secretBox: null,
+    calendarClients: () => {
+      throw new Error("No calendar in this test.");
+    },
+    pushSend: null,
+    images: null,
+    speech: null,
+    attachments: null,
+    ...overrides,
+  };
+}
+
 /** Noon on a Monday in Los Angeles (the test family's zone): outside every default quiet window. */
 export const DAYTIME = new Date("2026-12-14T20:00:00Z");
 

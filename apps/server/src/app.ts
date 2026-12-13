@@ -14,6 +14,7 @@ import type { Database } from "./db/client.ts";
 import { createWebPushSend, type PushSend } from "./push/web-push.ts";
 import { accessRoutes } from "./routes/access.ts";
 import { agentRoutes } from "./routes/agent.ts";
+import { attachmentRoutes } from "./routes/attachments.ts";
 import { approvalRoutes } from "./routes/approvals.ts";
 import type { AppEnv } from "./routes/context.ts";
 import { dashboardRoutes } from "./routes/dashboard.ts";
@@ -75,6 +76,7 @@ export function createApp(deps: {
   app.route("/api/dashboard", dashboardRoutes(deps));
   app.route("/api/agent", agentRoutes(deps));
   app.route("/api/integrations", integrationRoutes({ db: deps.db, auth: deps.auth, tools }));
+  app.route("/api", attachmentRoutes({ db: deps.db, auth: deps.auth, tools }));
   app.route("/api", chatRoutes({ auth: deps.auth, chat }));
   app.route("/api/push", pushRoutes({ auth: deps.auth, chat }));
 

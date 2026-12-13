@@ -46,6 +46,10 @@ services:
       # Encrypts integration secrets (the family calendar password) at rest.
       # Generate once with `openssl rand -base64 32`; leave empty to disable the calendar.
       INTEGRATIONS_ENCRYPTION_KEY: ${INTEGRATIONS_ENCRYPTION_KEY:-}
+      # Generated pictures and cached speech; back this volume up with the database.
+      DATA_DIR: /data
+    volumes:
+      - appdata:/data
 
   caddy:
     build:
@@ -67,5 +71,6 @@ services:
 
 volumes:
   pgdata:
+  appdata:
   caddy_data:
   caddy_config:

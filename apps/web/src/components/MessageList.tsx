@@ -9,6 +9,7 @@ import { AlertCircle, ShieldAlert, Trash2 } from "lucide-react";
 import { useState } from "react";
 import type { OutgoingMessage } from "../lib/chat-store.ts";
 import { cn, formatTime } from "../lib/utils.ts";
+import { AttachmentImages, SpeakButton } from "./MessageAttachments.tsx";
 import { MessageBody } from "./MessageBody.tsx";
 import { Avatar } from "./ui/avatar.tsx";
 import { Button } from "./ui/button.tsx";
@@ -173,6 +174,8 @@ function MessageRow(props: {
         >
           <Content message={message} stream={props.stream} directory={props.directory} meId={props.meId} mine={mine} />
         </button>
+        {message.status === "visible" && <AttachmentImages attachments={message.attachments ?? []} alignEnd={mine} />}
+        {isAgent && message.status === "visible" && message.body && <SpeakButton messageId={message.id} />}
         {props.selected && (
           <div className="mt-1 flex items-center gap-2 text-xs text-neutral-500">
             {formatTime(message.createdAt)}

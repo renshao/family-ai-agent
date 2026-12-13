@@ -18,6 +18,7 @@ import {
   type SenderKind,
 } from "@family-ai/shared";
 import { and, desc, eq, isNull, lt, sql } from "drizzle-orm";
+import { listedAttachments, toMessageAttachment } from "../attachments/service.ts";
 import { conversationMembers, conversations, messages } from "../db/schema/index.ts";
 import { requireMembership, currentMemberIds } from "./conversations.ts";
 import { loadDirectory } from "./directory.ts";
@@ -251,7 +252,10 @@ export async function updateMessage(chat: ChatServices, input: UpdateMessageInpu
       .where(and(eq(conversations.id, before.conversationId), eq(conversations.familyId, input.familyId)))
       .limit(1);
     if (!row || !conversation) throw notFound("Message");
-    return { before, after: { ...row, mentions }, conversation };
+    // Files the agent attached to its reply (e.g. a generated image) are
+    // listed once the message is visible; toChatMessage() drops them otherwise.
+    const files = (await listedAttachments(tx, input.familyId, [row.id])).get(row.id) ?? [];
+    return { before, after: { ...row, mentions, attachments: files.map(toMessageAttachment) }, conversation };
   });
 
   await publishSafely(chat, conversation.id, { type: "message.updated", message: toChatMessage(after) });
@@ -334,8 +338,19 @@ export async function listMessages(
   const hasMore = rows.length > page.limit;
   const pageRows = rows.slice(0, page.limit).reverse();
   const mentions = await loadMentions(chat.db, pageRows);
+  const files = await listedAttachments(
+    chat.db,
+    actor.familyId,
+    pageRows.filter((row) => row.status === "visible").map((row) => row.id),
+  );
   return {
-    messages: pageRows.map((row) => toChatMessage({ ...row, mentions: mentions.get(row.id) ?? [] })),
+    messages: pageRows.map((row) =>
+      toChatMessage({
+        ...row,
+        mentions: mentions.get(row.id) ?? [],
+        attachments: (files.get(row.id) ?? []).map(toMessageAttachment),
+      }),
+    ),
     nextCursor: hasMore ? (pageRows[0]?.id ?? null) : null,
   };
 }

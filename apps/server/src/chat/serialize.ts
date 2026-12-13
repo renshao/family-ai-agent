@@ -13,7 +13,8 @@ import type { StoredMessage } from "./types.ts";
  *
  * Pending (awaiting moderation), blocked (withheld by moderation) and deleted
  * (hidden by the author) messages become placeholders: status only, with no
- * body and no mentions, so nothing unchecked or hidden can reach a screen.
+ * body, mentions or attachments, so nothing unchecked or hidden can reach a
+ * screen.
  */
 export function toChatMessage(message: StoredMessage): ChatMessage {
   const visible = message.status === "visible";
@@ -26,6 +27,7 @@ export function toChatMessage(message: StoredMessage): ChatMessage {
     status: message.status,
     body: visible ? message.body : null,
     mentions: visible ? message.mentions : [],
+    attachments: visible ? (message.attachments ?? []) : [],
     createdAt: message.createdAt.toISOString(),
     editedAt: message.editedAt?.toISOString() ?? null,
   };

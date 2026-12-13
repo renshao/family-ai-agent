@@ -18,11 +18,15 @@ import { copyPolicyData } from "./policy-rules.ts";
  *   failed check is a blocked message for kids. It also comes from a
  *   different vendor than the chat model, so a jailbreak written for one is
  *   less likely to fool the other.
- * - Image: none until the image tool ships (build step 7).
+ * - Image: Gemini 3.1 Flash Lite Image, the cheapest image-output model on
+ *   OpenRouter (about $0.034 per picture, ~5 s, measured 2026-12-14) and
+ *   good at friendly illustrations. Every prompt and every image is
+ *   moderated anyway (hard floor 1), so the model choice is about quality
+ *   and price, not safety.
  */
 export const DEFAULT_MODELS: ModelsConfig = {
   chat: "anthropic/claude-haiku-5.5",
-  image: null,
+  image: "google/gemini-3.1-flash-lite-image",
   moderation: "openai/gpt-6-luna",
 };
 

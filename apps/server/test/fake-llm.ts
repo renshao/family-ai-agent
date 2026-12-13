@@ -105,6 +105,15 @@ export function promptText(options: CallOptions): string {
             .map((part) => {
               if ("text" in part) return part.text;
               if (part.type === "tool-result") return JSON.stringify(part.output);
+              // Images (for the image moderation check): the bytes as text, so
+              // a test image can carry a marker word the fake moderator sees.
+              if (part.type === "file") {
+                // Provider file data is `{ type: "data", data: bytes }` (or base64 text).
+                const file = part.data as unknown;
+                const data = typeof file === "object" && file !== null && "data" in file ? file.data : file;
+                if (data instanceof Uint8Array) return Buffer.from(data).toString("latin1");
+                if (typeof data === "string") return Buffer.from(data, "base64").toString("latin1");
+              }
               return "";
             })
             .join(" "),

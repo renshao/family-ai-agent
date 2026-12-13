@@ -39,7 +39,7 @@ import {
 } from "../src/tools/web-search.ts";
 import { FAKE_COST_USD } from "./fake-llm.ts";
 import { createFamily, createTestDatabase, type TestDatabase } from "./helpers.ts";
-import { cleanClassification, MARK, toolLlm, toolSetup, type ChatScript } from "./tool-harness.ts";
+import { cleanClassification, MARK, noToolServices, toolLlm, toolSetup, type ChatScript } from "./tool-harness.ts";
 
 let testDb: TestDatabase;
 beforeAll(async () => {
@@ -66,7 +66,7 @@ function fakeSearch(results: SearchResult[]): SearchProvider & { requests: Searc
 
 /** Services with only search set up. */
 function searchServices(search: SearchProvider | null): ToolServices {
-  return { search } as ToolServices;
+  return noToolServices({ search });
 }
 
 /**

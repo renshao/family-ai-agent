@@ -2,7 +2,7 @@
  * Row types used across the chat services, the push notifier and (from build
  * step 2) the agent loop.
  */
-import type { Mention } from "@family-ai/shared";
+import type { Mention, MessageAttachment } from "@family-ai/shared";
 import type { conversationMembers, conversations, messages } from "../db/schema/index.ts";
 
 /** A `conversations` row. */
@@ -22,6 +22,12 @@ export type MessageRow = typeof messages.$inferSelect;
 export type StoredMessage = MessageRow & {
   /** Distinct members and agents mentioned in `body`, in order of first appearance. */
   mentions: Mention[];
+  /**
+   * Attachments clients may see (moderated images), when loaded. Omitted
+   * means none were loaded (e.g. a member's own new message, which can't
+   * carry files yet). Dropped for non-visible messages by `toChatMessage()`.
+   */
+  attachments?: MessageAttachment[];
 };
 
 /** The acting member, as far as the chat services need to know. */

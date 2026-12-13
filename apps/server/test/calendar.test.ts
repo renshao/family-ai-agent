@@ -28,7 +28,7 @@ import { executeToolCall, offeredTools, WITHHELD_TOOL_RESULT } from "../src/tool
 import type { ToolServices } from "../src/tools/services.ts";
 import type { ToolEnvironment } from "../src/tools/types.ts";
 import { createFamily, createTestDatabase, sendRequest, type TestDatabase } from "./helpers.ts";
-import { MARK, toolLlm, toolSetup, type ChatScript } from "./tool-harness.ts";
+import { MARK, noToolServices, toolLlm, toolSetup, type ChatScript } from "./tool-harness.ts";
 
 let testDb: TestDatabase;
 beforeAll(async () => {
@@ -68,7 +68,7 @@ function fakeCalendar(events: CalendarEvent[] = []) {
 
 /** Services with a working secret box and the fake calendar. */
 function calendarServices(factory: CalendarClientFactory, withKey = true): ToolServices {
-  return { search: null, secretBox: withKey ? createSecretBox(KEY) : null, calendarClients: factory, pushSend: null };
+  return noToolServices({ secretBox: withKey ? createSecretBox(KEY) : null, calendarClients: factory });
 }
 
 /** Stores the family's CalDAV settings directly. */
