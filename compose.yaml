@@ -36,6 +36,13 @@ services:
       APP_NAME: ${APP_NAME:-Family AI}
       SMTP_URL: ${SMTP_URL:-}
       MAIL_FROM: ${MAIL_FROM:-}
+      # Model provider key (agent, moderation). Without it the agent stays off.
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      # Web push; generate once with `npx web-push generate-vapid-keys`.
+      # Leave empty to run without push notifications.
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-}
 
   caddy:
     build:

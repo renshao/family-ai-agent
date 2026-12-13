@@ -1,0 +1,35 @@
+/**
+ * Row types used across the chat services, the push notifier and (from build
+ * step 2) the agent loop.
+ */
+import type { Mention } from "@family-ai/shared";
+import type { conversationMembers, conversations, messages } from "../db/schema/index.ts";
+
+/** A `conversations` row. */
+export type ConversationRow = typeof conversations.$inferSelect;
+
+/** A `conversation_members` row. */
+export type MembershipRow = typeof conversationMembers.$inferSelect;
+
+/** A `messages` row. */
+export type MessageRow = typeof messages.$inferSelect;
+
+/**
+ * A stored message with its resolved mentions (from `message_mentions`).
+ * This is the server-side shape, body included whatever the status; convert
+ * with `toChatMessage()` before sending it to any client.
+ */
+export type StoredMessage = MessageRow & {
+  /** Distinct members and agents mentioned in `body`, in order of first appearance. */
+  mentions: Mention[];
+};
+
+/** The acting member, as far as the chat services need to know. */
+export type Actor = {
+  /** The member's user id. */
+  id: string;
+  /** The member's family; every query is scoped by it. */
+  familyId: string;
+  /** The member's role (some actions, like removing others from a group, are parent-only). */
+  role: "parent" | "teen" | "kid";
+};

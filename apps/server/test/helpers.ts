@@ -93,3 +93,69 @@ export function recordingMailer(): Mailer & { sent: Email[] } {
     },
   };
 }
+
+// ---------------------------------------------------------------------------
+// HTTP helpers (chat tests): requests as a browser on the app's origin, and
+// joining a family through a real invite to get a session cookie.
+// ---------------------------------------------------------------------------
+
+/** Origin of the web app in tests (matches `testConfig().PUBLIC_URL`). */
+export const TEST_ORIGIN = "http://localhost:5173";
+
+/** Anything with Hono's `app.request()`. */
+export type RequestableApp = { request: (input: string, init?: RequestInit) => Response | Promise<Response> };
+
+/** Sends a request as a browser on our origin would, optionally with a session cookie and JSON body. */
+export async function sendRequest(
+  app: RequestableApp,
+  path: string,
+  init: { method?: string; json?: unknown; cookie?: string } = {},
+): Promise<Response> {
+  const headers: Record<string, string> = { Origin: TEST_ORIGIN };
+  if (init.json !== undefined) headers["Content-Type"] = "application/json";
+  if (init.cookie) headers.Cookie = init.cookie;
+  return app.request(`${TEST_ORIGIN}${path}`, {
+    method: init.method ?? (init.json === undefined ? "GET" : "POST"),
+    headers,
+    body: init.json === undefined ? undefined : JSON.stringify(init.json),
+  });
+}
+
+/** Turns a response's Set-Cookie headers into a Cookie request header. */
+export function cookieFromResponse(response: Response): string {
+  return response.headers
+    .getSetCookie()
+    .map((c) => c.split(";")[0])
+    .join("; ");
+}
+
+/**
+ * Creates an invite in `familyId` and accepts it over HTTP, like a new member would.
+ *
+ * @returns The new member's session cookie and user id.
+ */
+export async function joinFamily(
+  app: RequestableApp,
+  db: Database,
+  familyId: string,
+  opts: { role: "parent" | "teen" | "kid"; handle: string; displayName?: string; email?: string; admin?: boolean },
+): Promise<{ cookie: string; userId: string }> {
+  const { createInvite } = await import("../src/invites/service.ts");
+  const { token } = await createInvite(db, {
+    familyId,
+    createdBy: null,
+    role: opts.role,
+    handle: opts.handle,
+    displayName: opts.displayName ?? opts.handle,
+    ttlHours: 1,
+    grantsAdmin: opts.admin ?? false,
+  });
+  const email = opts.email ?? (opts.role === "parent" ? `${opts.handle}@example.com` : undefined);
+  const response = await sendRequest(app, "/api/auth/invite/accept", {
+    json: { token, ...(email ? { email } : {}) },
+  });
+  if (response.status !== 200) throw new Error(`Joining failed: ${response.status} ${await response.text()}`);
+  const cookie = cookieFromResponse(response);
+  const me = (await (await sendRequest(app, "/api/me", { cookie })).json()) as { id: string };
+  return { cookie, userId: me.id };
+}

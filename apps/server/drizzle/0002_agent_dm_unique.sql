@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "conversations_agent_dm_owner_idx" ON "conversations" USING btree ("created_by") WHERE "conversations"."kind" = 'agent_dm';

@@ -67,7 +67,10 @@ export type Config = z.infer<typeof EnvSchema>;
  * @throws Error listing every invalid or missing variable.
  */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  const result = EnvSchema.safeParse(env);
+  // Treat empty variables as unset: `.env.example` and compose.yaml pass
+  // optional settings (SMTP_URL, VAPID_*, ...) as "" when they're not configured.
+  const present = Object.fromEntries(Object.entries(env).filter(([, value]) => value !== ""));
+  const result = EnvSchema.safeParse(present);
   if (!result.success) {
     const problems = result.error.issues
       .map((issue) => `  ${issue.path.join(".")}: ${issue.message}`)

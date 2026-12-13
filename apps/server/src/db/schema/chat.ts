@@ -15,6 +15,7 @@ import {
   pgTable,
   primaryKey,
   text,
+  uniqueIndex,
   uuid,
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
@@ -53,7 +54,11 @@ export const conversations = pgTable(
     /** In groups: reply only when @mentioned, or to every message. Agent DMs always reply. */
     agentMode: agentModeEnum("agent_mode").notNull().default("mention"),
 
-    /** Member who created the conversation. */
+    /**
+     * Member who created the conversation. For an `agent_dm` this is also its
+     * owner: the one member who chats with the agent there (see the unique
+     * index below).
+     */
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
 
     /** Time of the newest message; sorts the conversation list. Null until the first message. */
@@ -65,7 +70,15 @@ export const conversations = pgTable(
     /** When the conversation was created. */
     createdAt: createdAt(),
   },
-  (t) => [index("conversations_family_last_message_idx").on(t.familyId, t.lastMessageAt)],
+  (t) => [
+    index("conversations_family_last_message_idx").on(t.familyId, t.lastMessageAt),
+    // Every member has exactly one agent DM. Enforced here, not only in code,
+    // so two devices opening the app at once can never create two of them
+    // (creation uses INSERT ... ON CONFLICT DO NOTHING against this index).
+    uniqueIndex("conversations_agent_dm_owner_idx")
+      .on(t.createdBy)
+      .where(sql`${t.kind} = 'agent_dm'`),
+  ],
 );
 
 /**

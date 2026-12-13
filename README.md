@@ -43,6 +43,18 @@ pnpm dev                                      # server :3000, web :5173
 
 Open the printed invite link. In development, magic-link emails are printed to the server console.
 
+### Push notifications (optional)
+
+Web push needs a VAPID key pair, generated once per install:
+
+```sh
+npx web-push generate-vapid-keys
+```
+
+Put the two keys in `.env` as `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`, and set `VAPID_SUBJECT` to a
+`mailto:` address. Without them the app works, just without notifications. On iPhone, notifications only
+work once the app is added to the home screen (Share → Add to Home Screen, iOS 16.4+).
+
 ### Checks
 
 ```sh
