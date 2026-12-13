@@ -41,6 +41,8 @@ export type PromptInput = {
   policy: EffectivePolicy;
   /** Family facts that passed the visibility rule for everyone present. */
   facts: string[];
+  /** Rolling summary of older messages, already checked against the visibility rule; null if none. */
+  summary?: string | null;
   /** Current time, shown to the model in the family's time zone. */
   now: Date;
   /** The family's IANA time zone. */
@@ -155,7 +157,12 @@ export function buildSystemPrompt(input: PromptInput): string {
     sections.push(["Things you know about this family:", ...input.facts.map((fact) => `- ${fact}`)].join("\n"));
   }
 
-  // 6. Persona last: it shapes tone and personality only.
+  // 6. What happened earlier in this conversation (older than the verbatim messages).
+  if (input.summary) {
+    sections.push(["Summary of the earlier conversation:", input.summary].join("\n"));
+  }
+
+  // 7. Persona last: it shapes tone and personality only.
   const persona = input.persona.trim();
   if (persona) {
     sections.push(
