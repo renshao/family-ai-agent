@@ -5,10 +5,15 @@
  */
 import { sql } from "drizzle-orm";
 import { Hono } from "hono";
+import { builtinApprovalHandlers } from "./approvals/builtin-handlers.ts";
+import type { ApprovalHandlers } from "./approvals/handlers.ts";
 import type { Auth } from "./auth/auth.ts";
 import { createChatServices, type ChatServices } from "./chat/services.ts";
 import type { Config } from "./config.ts";
 import type { Database } from "./db/client.ts";
+import { createWebPushSend, type PushSend } from "./push/web-push.ts";
+import { accessRoutes } from "./routes/access.ts";
+import { approvalRoutes } from "./routes/approvals.ts";
 import type { AppEnv } from "./routes/context.ts";
 import { chatRoutes } from "./routes/conversations.ts";
 import { factRoutes } from "./routes/facts.ts";
@@ -23,10 +28,25 @@ import { pushRoutes } from "./routes/push.ts";
  * @param deps.chat Chat services (realtime hub, push, agent-loop hook). Built
  *   from `db` and `config` when omitted, which is what most tests want: no
  *   WebSocket server, push disabled unless VAPID keys are configured.
+ * @param deps.approvalHandlers Extra approval handlers (e.g. `calendar_event`
+ *   from the calendar tool), merged over the built-in `extra_time` and
+ *   `handle_change` handlers.
+ * @param deps.pushSend Web-push transport for parent notifications about
+ *   approval requests and weekly digests. Defaults to the real sender when
+ *   VAPID keys are configured; tests pass a fake (or null for none).
  */
-export function createApp(deps: { db: Database; auth: Auth; config: Config; chat?: ChatServices }) {
+export function createApp(deps: {
+  db: Database;
+  auth: Auth;
+  config: Config;
+  chat?: ChatServices;
+  approvalHandlers?: ApprovalHandlers;
+  pushSend?: PushSend | null;
+}) {
   const app = new Hono<AppEnv>();
   const chat = deps.chat ?? createChatServices({ db: deps.db, config: deps.config });
+  const pushSend = deps.pushSend === undefined ? createWebPushSend(deps.config) : deps.pushSend;
+  const approvalHandlers: ApprovalHandlers = { ...builtinApprovalHandlers(), ...deps.approvalHandlers };
 
   // better-auth handles everything under /api/auth: passkeys, magic links,
   // sessions, sign-out and invite acceptance.
@@ -42,6 +62,8 @@ export function createApp(deps: { db: Database; auth: Auth; config: Config; chat
   app.route("/api/invites", inviteRoutes(deps));
   app.route("/api/facts", factRoutes(deps));
   app.route("/api/policies", policyRoutes(deps));
+  app.route("/api/approvals", approvalRoutes({ db: deps.db, auth: deps.auth, chat, pushSend, handlers: approvalHandlers }));
+  app.route("/api/access", accessRoutes(deps));
   app.route("/api", chatRoutes({ auth: deps.auth, chat }));
   app.route("/api/push", pushRoutes({ auth: deps.auth, chat }));
 
