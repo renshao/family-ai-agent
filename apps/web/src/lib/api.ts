@@ -3,18 +3,29 @@
  * better-auth client handles). Cookies are sent automatically (same origin).
  */
 
+/** One field-level problem reported by the server (zod-style), e.g. for a 400. */
+export type ApiIssue = {
+  /** Path of the offending field in the request body, e.g. `["config", "tools", "webSearch"]`. */
+  path: (string | number)[];
+  /** Explanation safe to show next to the field. */
+  message: string;
+};
+
 /** An API call that returned a non-2xx status. */
 export class ApiError extends Error {
   /** HTTP status code. */
   readonly status: number;
   /** Machine-readable error code from the response body, if any. */
   readonly code: string | undefined;
+  /** Field-level problems from the response body; empty when there are none. */
+  readonly issues: ApiIssue[];
 
-  constructor(status: number, code: string | undefined, message: string) {
+  constructor(status: number, code: string | undefined, message: string, issues: ApiIssue[] = []) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.issues = issues;
   }
 }
 
@@ -31,9 +42,17 @@ export async function api<T>(path: string, init: { method?: string; json?: unkno
     headers: init.json === undefined ? undefined : { "Content-Type": "application/json" },
     body: init.json === undefined ? undefined : JSON.stringify(init.json),
   });
-  const body = (await response.json().catch(() => ({}))) as { error?: string; message?: string; code?: string };
+  const body = (await response.json().catch(() => ({}))) as {
+    error?: string;
+    message?: string;
+    code?: string;
+    issues?: ApiIssue[];
+  };
   if (!response.ok) {
-    throw new ApiError(response.status, body.code ?? body.error, body.message ?? "Something went wrong.");
+    const issues = Array.isArray(body.issues) ? body.issues : [];
+    // A 400 without a message still says what was wrong, from its first issue.
+    const message = body.message ?? issues[0]?.message ?? "Something went wrong.";
+    throw new ApiError(response.status, body.code ?? body.error, message, issues);
   }
   return body as T;
 }

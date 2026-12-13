@@ -20,6 +20,8 @@ import { AuditPage } from "./pages/parents/Audit.tsx";
 import { ChildConversationPage } from "./pages/parents/ChildConversation.tsx";
 import { ChildDetailPage } from "./pages/parents/ChildDetail.tsx";
 import { FlaggedPage } from "./pages/parents/Flagged.tsx";
+import { MemberSettingsPage } from "./pages/parents/MemberSettings.tsx";
+import { MembersPage } from "./pages/parents/Members.tsx";
 import { ParentsHomePage } from "./pages/parents/ParentsHome.tsx";
 import { SummariesPage } from "./pages/parents/Summaries.tsx";
 import { SignInPage } from "./pages/SignIn.tsx";
@@ -100,6 +102,8 @@ function SignedIn() {
         <Route path="/parents/audit" element={<ParentsOnly><AuditPage /></ParentsOnly>} />
         <Route path="/parents/children/:id" element={<ParentsOnly><ChildDetailPage /></ParentsOnly>} />
         <Route path="/parents/children/:id/c/:conversationId" element={<ParentsOnly><ChildConversationPage /></ParentsOnly>} />
+        <Route path="/parents/members" element={<ParentsOnly admin><MembersPage /></ParentsOnly>} />
+        <Route path="/parents/members/:id" element={<ParentsOnly admin><MemberSettingsPage /></ParentsOnly>} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </ChatProvider>
