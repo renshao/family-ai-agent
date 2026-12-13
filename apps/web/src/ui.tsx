@@ -1,6 +1,6 @@
 /**
- * Tiny shared UI building blocks for the step-0 screens. Replaced by
- * shadcn/ui components when the chat UI is built (build step 1).
+ * Simple building blocks for the signed-out screens (sign-in, invite). The
+ * chat screens use the shadcn/ui-style components in `src/components/ui/`.
  */
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from "react";
 

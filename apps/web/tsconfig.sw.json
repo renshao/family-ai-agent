@@ -1,0 +1,11 @@
+{
+  // Type-checks the service worker against the WebWorker library instead of the DOM.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["es2024", "webworker"],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "types": []
+  },
+  "include": ["src/sw.ts"]
+}
