@@ -2,6 +2,7 @@
  * Public entry point of `@family-ai/shared`: everything the server and the
  * web app share. Import from here, not from individual files.
  */
+export * from "./approvals.ts";
 export * from "./chat.ts";
 export * from "./enums.ts";
 export * from "./facts.ts";
