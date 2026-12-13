@@ -33,6 +33,29 @@ const EnvSchema = z.object({
 
   /** Sender address for emails. Defaults to no-reply@<PUBLIC_URL host>. */
   MAIL_FROM: z.string().optional(),
+
+  /**
+   * OpenRouter API key, used for every model call: chat, moderation, image and
+   * speech. Optional so the chat itself runs without it; when it is missing the
+   * agent refuses to run and moderation fails closed (see `src/llm/provider.ts`).
+   */
+  OPENROUTER_API_KEY: z.string().min(1).optional(),
+
+  /**
+   * VAPID key pair for web push (base64url), generated once per install with
+   * `npx web-push generate-vapid-keys`. Without them, push is disabled and
+   * the app still works (members just get no notifications).
+   */
+  VAPID_PUBLIC_KEY: z.string().min(1).optional(),
+
+  /** Private half of the VAPID key pair. Never sent to clients. */
+  VAPID_PRIVATE_KEY: z.string().min(1).optional(),
+
+  /**
+   * Contact for push services, as a `mailto:` or `https:` URL. Push services
+   * use it to reach the operator if the install misbehaves.
+   */
+  VAPID_SUBJECT: z.string().min(1).optional(),
 });
 
 /** Validated server configuration. */

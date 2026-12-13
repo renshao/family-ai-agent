@@ -75,6 +75,11 @@ export function testConfig(databaseUrl: string): Config {
     APP_NAME: "Family AI",
     SMTP_URL: undefined,
     MAIL_FROM: undefined,
+    // Tests never call real models; they inject a fake LLM provider instead.
+    OPENROUTER_API_KEY: undefined,
+    VAPID_PUBLIC_KEY: undefined,
+    VAPID_PRIVATE_KEY: undefined,
+    VAPID_SUBJECT: undefined,
   };
 }
 
