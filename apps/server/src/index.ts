@@ -5,14 +5,21 @@
  */
 import type { Server } from "node:http";
 import { serve } from "@hono/node-server";
+import { createPushParentNotifier } from "./agent/parent-alerts.ts";
+import { summarizeConversation } from "./agent/summarize.ts";
+import { createAgentRunner } from "./agent/turn.ts";
 import { createApp } from "./app.ts";
 import { createAuth } from "./auth/auth.ts";
 import { createChatServices } from "./chat/services.ts";
 import { loadConfig } from "./config.ts";
 import { createDatabase } from "./db/client.ts";
 import { runMigrations } from "./db/migrate.ts";
+import { startJobs, type RunningJobs } from "./jobs/queue.ts";
+import { createLlmProvider } from "./llm/provider.ts";
 import { createMailer } from "./mail/mailer.ts";
 import { assignMissingPolicies } from "./policy/service.ts";
+import { createShouldNotify } from "./policy/time-gate.ts";
+import { createWebPushSend } from "./push/web-push.ts";
 import { createHeaderAuthenticator } from "./realtime/authenticate.ts";
 import { RealtimeHub } from "./realtime/hub.ts";
 import { attachWebSocketServer } from "./realtime/ws-server.ts";
@@ -34,7 +41,40 @@ const auth = createAuth(db, config, createMailer(config));
 // the WebSocket server (which registers sockets in it). Push uses the real
 // web-push sender when VAPID keys are configured, and is off otherwise.
 const hub = new RealtimeHub();
-const chat = createChatServices({ db, config, hub });
+
+// The agent loop (PLAN.md §7). Without an OpenRouter key the agent answers
+// with a "not set up yet" notice, and moderation would fail closed anyway.
+const llm = createLlmProvider(config);
+if (!llm) console.info("The agent is off (no OPENROUTER_API_KEY configured).");
+
+// Background jobs: rolling conversation summaries need a model, so they only
+// run when one is configured.
+const jobs: RunningJobs | null = llm
+  ? await startJobs(config.DATABASE_URL, {
+      summarize: async (job) => {
+        await summarizeConversation(db, llm, job);
+      },
+    })
+  : null;
+
+const agent = createAgentRunner({
+  db,
+  llm,
+  // Parent alerts (distress, blocks) go out by web push to every parent.
+  parentNotifier: createPushParentNotifier(db, createWebPushSend(config)),
+  jobs,
+});
+
+const chat = createChatServices({
+  db,
+  config,
+  hub,
+  // A child's quiet hours also mute their push notifications (PLAN.md §6.2).
+  shouldNotify: createShouldNotify(db),
+  // Every committed member message goes to the agent loop, which decides
+  // whether it is a trigger (DM, @mention, or a group set to "always").
+  onUserMessage: (message, conversation, services) => agent.onUserMessage(message, conversation, services),
+});
 if (!chat.notifier.enabled) console.info("Web push is disabled (no VAPID keys configured).");
 const app = createApp({ db, auth, config, chat });
 
@@ -56,7 +96,13 @@ function shutdown(signal: string) {
   // Open WebSockets would keep `server.close()` waiting forever.
   websockets.close();
   server.close(() => {
-    void pool.end().then(() => process.exit(0));
+    // Let running agent turns finish (they write their audit rows), then
+    // stop the job workers and close the pool.
+    void agent
+      .idle()
+      .then(() => jobs?.stop())
+      .then(() => pool.end())
+      .then(() => process.exit(0));
   });
 }
 process.on("SIGTERM", () => shutdown("SIGTERM"));
