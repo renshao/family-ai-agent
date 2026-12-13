@@ -3,7 +3,7 @@
  * depends on a small {@link PushSend} function that tests can replace with a
  * fake (tests must never reach a real push service).
  */
-import webpush from "web-push";
+import { sendNotification } from "web-push";
 import type { Config } from "../config.ts";
 
 /** A device subscription as stored in `push_subscriptions`. */
@@ -48,7 +48,7 @@ export function createWebPushSend(config: Config): PushSend | null {
     privateKey: config.VAPID_PRIVATE_KEY,
   };
   return async (target, payload) => {
-    await webpush.sendNotification(target, payload, {
+    await sendNotification(target, payload, {
       vapidDetails,
       TTL: PUSH_TTL_SECONDS,
       urgency: "normal",
