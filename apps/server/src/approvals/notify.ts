@@ -13,13 +13,14 @@
  * push itself beyond the request summary; the reason is shown in the app.
  */
 import { describeApprovalRequest } from "@family-ai/shared";
-import { and, eq, inArray, ne } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { ensureAgentDm } from "../chat/conversations.ts";
 import { postMessage } from "../chat/messages.ts";
 import type { ChatServices } from "../chat/services.ts";
 import type { Database } from "../db/client.ts";
-import { pushSubscriptions, users } from "../db/schema/index.ts";
-import { isGoneError, type PushSend } from "../push/web-push.ts";
+import { users } from "../db/schema/index.ts";
+import { pushToParents } from "../push/parents.ts";
+import type { PushSend } from "../push/web-push.ts";
 import type { ApprovalRow } from "./handlers.ts";
 
 /** Where the new-request push takes a parent. */
@@ -33,8 +34,7 @@ export const APPROVALS_INBOX_URL = "/parents/approvals";
  */
 export async function notifyParentsOfRequest(db: Database, send: PushSend | null, approval: ApprovalRow): Promise<number> {
   if (!send) return 0;
-
-  // Family-scoped lookups: the requester and parents in the approval's family only.
+  // Family-scoped: the requester is looked up in the approval's family only.
   const [requester] = approval.requestedBy
     ? await db
         .select({ displayName: users.displayName })
@@ -42,52 +42,17 @@ export async function notifyParentsOfRequest(db: Database, send: PushSend | null
         .where(and(eq(users.id, approval.requestedBy), eq(users.familyId, approval.familyId)))
         .limit(1)
     : [];
-  const parents = await db
-    .select({ id: users.id })
-    .from(users)
-    .where(
-      and(
-        eq(users.familyId, approval.familyId),
-        eq(users.role, "parent"),
-        eq(users.status, "active"),
-        ...(approval.requestedBy ? [ne(users.id, approval.requestedBy)] : []),
-      ),
-    );
-  if (parents.length === 0) return 0;
-
-  const devices = await db
-    .select()
-    .from(pushSubscriptions)
-    .where(
-      and(
-        eq(pushSubscriptions.familyId, approval.familyId),
-        inArray(
-          pushSubscriptions.userId,
-          parents.map((parent) => parent.id),
-        ),
-      ),
-    );
-
-  const payload = JSON.stringify({
-    title: `${requester?.displayName ?? "Someone"} is asking`,
-    body: `${capitalize(describeApprovalRequest(approval.kind, approval.payload))}. Tap to decide.`,
-    url: APPROVALS_INBOX_URL,
-    conversationId: null,
-  });
-
-  let delivered = 0;
-  await Promise.all(
-    devices.map(async (device) => {
-      try {
-        await send({ endpoint: device.endpoint, keys: { p256dh: device.p256dh, auth: device.auth } }, payload);
-        delivered += 1;
-      } catch (error) {
-        if (isGoneError(error)) await db.delete(pushSubscriptions).where(eq(pushSubscriptions.id, device.id));
-        else console.warn(`[approvals] push to subscription ${device.id} failed`, error);
-      }
-    }),
+  return pushToParents(
+    db,
+    send,
+    approval.familyId,
+    {
+      title: `${requester?.displayName ?? "Someone"} is asking`,
+      body: `${capitalize(describeApprovalRequest(approval.kind, approval.payload))}. Tap to decide.`,
+      url: APPROVALS_INBOX_URL,
+    },
+    { exceptUserId: approval.requestedBy },
   );
-  return delivered;
 }
 
 /**

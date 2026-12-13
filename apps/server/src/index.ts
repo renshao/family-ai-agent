@@ -14,6 +14,7 @@ import { createChatServices } from "./chat/services.ts";
 import { loadConfig } from "./config.ts";
 import { createDatabase } from "./db/client.ts";
 import { runMigrations } from "./db/migrate.ts";
+import { runWeeklyDigests } from "./digests/weekly.ts";
 import { startJobs, type RunningJobs } from "./jobs/queue.ts";
 import { createLlmProvider } from "./llm/provider.ts";
 import { createMailer } from "./mail/mailer.ts";
@@ -55,6 +56,8 @@ const jobs: RunningJobs | null = llm
       summarize: async (job) => {
         await summarizeConversation(db, llm, job);
       },
+      // Weekly parent digests (counts only), pushed to parents Monday morning local time.
+      weeklyDigest: () => runWeeklyDigests(db, createWebPushSend(config)),
     })
   : null;
 
