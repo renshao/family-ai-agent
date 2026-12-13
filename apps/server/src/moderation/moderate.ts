@@ -57,6 +57,8 @@ export type ModerateOptions = {
   content: string;
   /** Optional recent conversation, to help the moderator interpret the content. */
   context?: string;
+  /** Image to classify with the text (stage `image`); see `ClassifyOptions.image`. */
+  image?: { data: Uint8Array; mediaType: string };
   /** Moderation model id; defaults to `policy.behavior.models.moderation`. */
   model?: string;
   /** Timeout in ms; defaults to {@link MODERATION_TIMEOUT_MS}. */
@@ -173,6 +175,7 @@ export async function moderate(options: ModerateOptions): Promise<ModerationResu
         stage: options.stage,
         content: options.content,
         context: options.context,
+        ...(options.image ? { image: options.image } : {}),
         abortSignal: signal,
       }),
       timeout.promise,

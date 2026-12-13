@@ -23,6 +23,7 @@ import { createWebPushSend } from "./push/web-push.ts";
 import { createHeaderAuthenticator } from "./realtime/authenticate.ts";
 import { RealtimeHub } from "./realtime/hub.ts";
 import { attachWebSocketServer } from "./realtime/ws-server.ts";
+import { createToolServices } from "./tools/services.ts";
 
 const config = loadConfig();
 const { db, pool } = createDatabase(config.DATABASE_URL);
@@ -57,9 +58,14 @@ const jobs: RunningJobs | null = llm
     })
   : null;
 
+// Services behind the agent's tools (web search, ...). Each tool is only
+// offered when the merged policy permits it and its service is configured.
+const toolServices = createToolServices(config);
+
 const agent = createAgentRunner({
   db,
   llm,
+  tools: toolServices,
   // Parent alerts (distress, blocks) go out by web push to every parent.
   parentNotifier: createPushParentNotifier(db, createWebPushSend(config)),
   jobs,

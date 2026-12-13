@@ -39,6 +39,12 @@ export type ClassifyOptions = {
   content: string;
   /** Optional recent conversation, to help interpret the content. */
   context?: string;
+  /**
+   * An image to classify together with the text (stage `image`). The
+   * moderation model must accept image input (the default, GPT-6 Luna, does);
+   * a model that rejects it makes the call fail, which fails closed.
+   */
+  image?: { data: Uint8Array; mediaType: string };
   /** Aborts the call (used for the moderation timeout). An abort is a failure. */
   abortSignal?: AbortSignal;
 };
@@ -79,7 +85,21 @@ export async function classifyContent(options: ClassifyOptions): Promise<Classif
     result = await generateText({
       model: options.llm.languageModel(options.model),
       instructions: request.instructions,
-      prompt: request.prompt,
+      // With an image, the prompt text and the image travel together as one
+      // user message; otherwise the prompt is plain text.
+      ...(options.image
+        ? {
+            messages: [
+              {
+                role: "user" as const,
+                content: [
+                  { type: "text" as const, text: request.prompt },
+                  { type: "image" as const, image: options.image.data, mediaType: options.image.mediaType },
+                ],
+              },
+            ],
+          }
+        : { prompt: request.prompt }),
       output: Output.object({ schema: Classification, name: "classification" }),
       // Deterministic as far as the provider allows: the same content should get the same label.
       temperature: 0,

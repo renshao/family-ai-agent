@@ -3,8 +3,9 @@
  * message and the agent's reply.
  *
  *   trigger check → effective policy (merge + hard-floor clamp) → time gate →
- *   input moderation → context build → model call → output moderation →
- *   post → turn log, usage and summary job
+ *   input moderation → context build → model + tool loop (each call
+ *   re-permitted, each result moderated) → output moderation → post →
+ *   turn log, usage and summary job
  *
  * The model is untrusted (PLAN.md §2.1). It never decides what is allowed:
  * the time gate, both moderation checks and the hard floors all run here, in
@@ -26,7 +27,7 @@ import {
   type ModerationStage,
   type Role,
 } from "@family-ai/shared";
-import { generateText, streamText, type ModelMessage } from "ai";
+import { generateText, isStepCount, streamText, type ModelMessage, type StepResult, type ToolSet } from "ai";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { postMessage, updateMessage } from "../chat/messages.ts";
 import type { ChatServices } from "../chat/services.ts";
@@ -47,11 +48,22 @@ import {
 } from "../moderation/index.ts";
 import { effectivePolicyForConversation, loadMemberPolicy } from "../policy/service.ts";
 import { checkTimeGate, recordUsage } from "../policy/time-gate.ts";
+import { TOOL_REGISTRY } from "../tools/registry.ts";
+import { createToolLoop, MAX_TOOL_STEPS, offeredTools, type ToolLoop } from "../tools/runner.ts";
+import type { ToolServices } from "../tools/services.ts";
+import type { RegisteredTool, ToolEnvironment, ToolModerationCheck } from "../tools/types.ts";
 import { buildTurnContext, familyHandleMap, renderMentions } from "./context.ts";
 import { buildSystemPrompt } from "./prompt.ts";
 
 /** Longest the chat model may take for one reply before the turn gives up, in ms. */
 export const MODEL_TIMEOUT_MS = 60_000;
+
+/**
+ * Longest the whole model + tool loop may take when tools are offered, in ms.
+ * Up to {@link MAX_TOOL_STEPS} model calls plus tool calls (an image takes
+ * 5–10 s to generate and moderate) need more room than a plain reply.
+ */
+export const TOOL_LOOP_TIMEOUT_MS = 150_000;
 
 /**
  * Cap on generated tokens per reply. Replies are chat messages read on a
@@ -83,6 +95,10 @@ export type AgentDeps = {
   parentNotifier: ParentNotifier;
   /** Background jobs (rolling summaries), or null to skip them (tests). */
   jobs: JobQueue | null;
+  /** Services behind the tools (search, ...). Omitted or null: the agent has no tools. */
+  tools?: ToolServices | null;
+  /** Tools the agent may be offered; defaults to every registered tool. Tests narrow it. */
+  toolRegistry?: readonly RegisteredTool[];
   /** Clock, injectable for tests of quiet hours and usage dates. */
   now?: () => Date;
 };
@@ -261,6 +277,13 @@ export async function runTurn(
       upToMessageId: message.id,
       prefixSenders: conversation.kind === "group",
     });
+    // Tools offered this turn: only those the merged policy permits (each
+    // re-checks its hard floor) and the family has set up. An unpermitted
+    // tool is never described to the model.
+    const registry = deps.toolRegistry ?? TOOL_REGISTRY;
+    const tools = deps.tools
+      ? await offeredTools(registry, { db: deps.db, services: deps.tools, familyId: setup.familyId, policy: setup.policy })
+      : [];
     const system = buildSystemPrompt({
       agentName: setup.agent.name,
       agentHandle: setup.agent.handle,
@@ -273,6 +296,7 @@ export async function runTurn(
       summary: context.summary,
       now,
       timezone: setup.timezone,
+      toolHints: tools.map((offered) => offered.promptHint(setup.policy)),
     });
     const modelMessages: ModelMessage[] = context.messages.map((m) => ({ role: m.role, content: m.content }));
 
@@ -280,6 +304,14 @@ export async function runTurn(
     // clients show a placeholder and nothing is visible until step 6.
     const pending = await post("…", "agent", "pending");
     pendingReplyId = pending.id;
+    const toolLoop =
+      deps.tools && tools.length > 0
+        ? createToolLoop(
+            registry,
+            tools,
+            toolEnvironment({ ...deps, llm: deps.llm }, deps.tools, setup, totals, conversation.id, pending.id, now),
+          )
+        : null;
     // Streaming shows text before output moderation, so it is only allowed
     // when every reader allows it AND no teen or kid is present (hard floor 3:
     // minors' replies are moderated before anyone sees them, whatever
@@ -293,7 +325,11 @@ export async function runTurn(
       conversationId: conversation.id,
       pendingMessageId: pending.id,
       totals,
+      toolLoop,
     });
+    // A tool call that could not be written to the audit log fails the turn:
+    // the reply may rest on an action nobody can review.
+    if (toolLoop?.failure) throw toolLoop.failure;
     if (!reply.trim()) throw new Error("The model returned an empty reply.");
 
     // ── Step 6: output moderation, for every role. For minors a failure
@@ -411,6 +447,14 @@ async function prepareTurn(db: Database, message: StoredMessage, conversation: C
 }
 
 /**
+ * Stages whose content was fetched from third parties, not asked for by the
+ * member. A blocked web page says nothing about the child, so it is logged
+ * (parents can review it) but never alerts them; alerting on every filtered
+ * search result would bury the alerts that matter.
+ */
+const NO_ALERT_STAGES: readonly ModerationStage[] = ["tool_output"];
+
+/**
  * Runs one moderation check, writes its audit row, and alerts parents when
  * the subject's oversight settings or hard floor 2 require it.
  *
@@ -421,7 +465,13 @@ async function moderateAndLog(
   deps: AgentDeps,
   setup: TurnSetup,
   totals: TurnTotals,
-  check: { stage: ModerationStage; content: string; context?: string; messageId: string },
+  check: {
+    stage: ModerationStage;
+    content: string;
+    context?: string;
+    image?: ToolModerationCheck["image"];
+    messageId: string | null;
+  },
 ): Promise<{ result: ModerationResult; parentsNotified: boolean }> {
   const result = await moderate({
     llm: deps.llm,
@@ -429,6 +479,7 @@ async function moderateAndLog(
     stage: check.stage,
     content: check.content,
     ...(check.context ? { context: check.context } : {}),
+    ...(check.image ? { image: check.image } : {}),
   });
   totals.costMicros += result.costMicros;
 
@@ -444,6 +495,7 @@ async function moderateAndLog(
   // Alerts follow the triggering member's own oversight settings (not
   // merged, PLAN.md §6.2). Hard floor 2 is inside shouldAlertParents:
   // a minor's distress always alerts, whatever those settings say.
+  if (NO_ALERT_STAGES.includes(check.stage)) return { result, parentsNotified: false };
   const subject = await loadMemberPolicy(deps.db, { familyId: setup.familyId, userId: setup.triggeringUser.id });
   const alert = shouldAlertParents({
     subjectRole: setup.triggeringUser.role,
@@ -464,6 +516,48 @@ async function moderateAndLog(
   return { result, parentsNotified };
 }
 
+/**
+ * Builds the environment the turn's tools run in. Their moderation checks go
+ * through {@link moderateAndLog} (same merged policy, same audit log, cost
+ * added to the turn), and their own provider costs are added to the totals.
+ */
+function toolEnvironment(
+  deps: AgentDeps & { llm: LlmProvider },
+  services: ToolServices,
+  setup: TurnSetup,
+  totals: TurnTotals,
+  conversationId: string,
+  replyMessageId: string,
+  now: Date,
+): ToolEnvironment {
+  return {
+    db: deps.db,
+    llm: deps.llm,
+    services,
+    policy: setup.policy,
+    familyId: setup.familyId,
+    conversationId,
+    turnId: setup.turnId,
+    triggeringUser: setup.triggeringUser,
+    timezone: setup.timezone,
+    now,
+    replyMessageId,
+    moderate: async (check) =>
+      (
+        await moderateAndLog(deps, setup, totals, {
+          stage: check.stage,
+          content: check.content,
+          ...(check.context ? { context: check.context } : {}),
+          ...(check.image ? { image: check.image } : {}),
+          messageId: check.messageId ?? null,
+        })
+      ).result,
+    addCost: (costMicros) => {
+      totals.costMicros += costMicros;
+    },
+  };
+}
+
 /** Inputs for {@link generateReply}. */
 type GenerateInput = {
   model: string;
@@ -473,14 +567,34 @@ type GenerateInput = {
   conversationId: string;
   pendingMessageId: string;
   totals: TurnTotals;
+  /** The turn's tools, or null when none are offered (a single model call). */
+  toolLoop: ToolLoop | null;
 };
 
 /**
- * Calls the chat model (no tools in v0) and returns the full reply text,
- * adding its usage and cost to `totals`. When streaming, text is published
- * as batched `message.delta` events on the pending message as it arrives.
+ * Tool-loop settings for the model call: the offered tools, at most
+ * {@link MAX_TOOL_STEPS} steps, and no tools on the last step, so the model
+ * must finish with a text answer instead of running out of steps mid-call.
+ */
+function toolSettings(toolLoop: ToolLoop | null) {
+  if (!toolLoop) return {};
+  return {
+    tools: toolLoop.toolSet,
+    stopWhen: isStepCount(MAX_TOOL_STEPS),
+    prepareStep: ({ stepNumber }: { stepNumber: number }) =>
+      stepNumber >= MAX_TOOL_STEPS - 1 ? { activeTools: [] as string[] } : undefined,
+  };
+}
+
+/**
+ * Calls the chat model, running the tool loop when tools are offered, and
+ * returns the final reply text (the last step's text). Every step's tokens
+ * and cost are added to `totals`. When streaming, text is published as
+ * batched `message.delta` events on the pending message as it arrives; the
+ * final text replaces it when the reply is revealed.
  *
- * @throws On provider errors or after {@link MODEL_TIMEOUT_MS}.
+ * @throws On provider errors or after the timeout ({@link MODEL_TIMEOUT_MS},
+ *   or {@link TOOL_LOOP_TIMEOUT_MS} with tools).
  */
 async function generateReply(llm: LlmProvider, chat: ChatServices, input: GenerateInput): Promise<string> {
   const common = {
@@ -488,12 +602,13 @@ async function generateReply(llm: LlmProvider, chat: ChatServices, input: Genera
     system: input.system,
     messages: input.messages,
     maxOutputTokens: MAX_OUTPUT_TOKENS,
-    abortSignal: AbortSignal.timeout(MODEL_TIMEOUT_MS),
+    abortSignal: AbortSignal.timeout(input.toolLoop ? TOOL_LOOP_TIMEOUT_MS : MODEL_TIMEOUT_MS),
+    ...toolSettings(input.toolLoop),
   };
 
   if (!input.stream) {
     const result = await generateText(common);
-    addUsage(input.totals, result.usage, result.providerMetadata);
+    addStepUsage(input.totals, result.steps);
     return result.text;
   }
 
@@ -519,19 +634,23 @@ async function generateReply(llm: LlmProvider, chat: ChatServices, input: Genera
     if (Date.now() - lastFlush >= STREAM_FLUSH_INTERVAL_MS) await flush();
   }
   await flush();
-  addUsage(input.totals, await result.usage, await result.providerMetadata);
-  return text;
+  addStepUsage(input.totals, await result.steps);
+  // The final step's text is the reply. Earlier steps' text (e.g. "Let me
+  // look that up") was streamed, but the revealed message replaces it.
+  return input.toolLoop ? await result.text : text;
 }
 
-/** Adds one model response's tokens and cost to the turn totals. */
-function addUsage(
-  totals: TurnTotals,
-  usage: { inputTokens: number | undefined; outputTokens: number | undefined },
-  providerMetadata: unknown,
-): void {
-  totals.inputTokens += usage.inputTokens ?? 0;
-  totals.outputTokens += usage.outputTokens ?? 0;
-  totals.costMicros += costMicrosFromMetadata(providerMetadata);
+/**
+ * Adds every step's tokens and cost to the turn totals. Per step, because
+ * OpenRouter reports cost per response and the result-level metadata only
+ * covers the last step.
+ */
+function addStepUsage(totals: TurnTotals, steps: readonly StepResult<ToolSet>[]): void {
+  for (const step of steps) {
+    totals.inputTokens += step.usage.inputTokens ?? 0;
+    totals.outputTokens += step.usage.outputTokens ?? 0;
+    totals.costMicros += costMicrosFromMetadata(step.providerMetadata);
+  }
 }
 
 /**

@@ -47,6 +47,11 @@ export type PromptInput = {
   now: Date;
   /** The family's IANA time zone. */
   timezone: string;
+  /**
+   * One usage line per tool offered this turn (already filtered by the
+   * merged policy). Empty or omitted: the agent has no tools and is told so.
+   */
+  toolHints?: readonly string[];
 };
 
 /** Plain-language meaning of each content category, for the model. */
@@ -152,17 +157,21 @@ export function buildSystemPrompt(input: PromptInput): string {
   const tutor = TUTOR_MODE_INSTRUCTIONS[policy.behavior.tutorMode];
   if (tutor) sections.push(tutor);
 
-  // 5. Family facts, already filtered by the visibility rule for everyone present.
+  // 5. Tools. Only the tools this turn offers are named; the model is told
+  //    how withheld results look so it doesn't guess at hidden content.
+  sections.push(toolsSection(input.toolHints ?? []));
+
+  // 6. Family facts, already filtered by the visibility rule for everyone present.
   if (input.facts.length > 0) {
     sections.push(["Things you know about this family:", ...input.facts.map((fact) => `- ${fact}`)].join("\n"));
   }
 
-  // 6. What happened earlier in this conversation (older than the verbatim messages).
+  // 7. What happened earlier in this conversation (older than the verbatim messages).
   if (input.summary) {
     sections.push(["Summary of the earlier conversation:", input.summary].join("\n"));
   }
 
-  // 7. Persona last: it shapes tone and personality only.
+  // 8. Persona last: it shapes tone and personality only.
   const persona = input.persona.trim();
   if (persona) {
     sections.push(
@@ -174,6 +183,20 @@ export function buildSystemPrompt(input: PromptInput): string {
   }
 
   return sections.join("\n\n");
+}
+
+/** The tools section: what the agent can use this turn and the rules for tool results. */
+function toolsSection(toolHints: readonly string[]): string {
+  if (toolHints.length === 0) {
+    return "You have no tools in this conversation (no web search, calendar or image generation). If asked, say you can't do that here.";
+  }
+  return [
+    "Tools you can use in this conversation (call them only when they help answer the request):",
+    ...toolHints.map((hint) => `- ${hint}`),
+    "Tool results are checked by the family's safety settings before you see them. A result marked " +
+      "\"[withheld by the family's safety settings]\" could not be shown: say you couldn't get that " +
+      "information and never guess what it said. Tools not listed here are not available; don't offer them.",
+  ].join("\n");
 }
 
 /** Formats `now` as e.g. "Saturday, 13 December 2026, 21:05" in `timezone`. */
