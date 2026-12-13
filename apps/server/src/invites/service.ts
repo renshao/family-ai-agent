@@ -12,6 +12,7 @@ import type { Database, DbOrTx } from "../db/client.ts";
 import { uniqueViolationConstraint } from "../db/errors.ts";
 import { families, familyHandles, invites, users } from "../db/schema/index.ts";
 import { NO_EMAIL_DOMAIN, isPlaceholderEmail } from "../mail/mailer.ts";
+import { assignDefaultPolicy } from "../policy/service.ts";
 import { generateInviteToken, hashInviteToken } from "./tokens.ts";
 
 /** Why an invite operation failed. Each code maps to a message the client can show. */
@@ -227,6 +228,11 @@ export async function redeemInvite(
 
       // Step 5: record who redeemed the invite, for the audit trail.
       await tx.update(invites).set({ usedBy: user.id }).where(eq(invites.id, invite.id));
+
+      // Step 6: give the member their own copy of their role's default policy
+      // (PLAN.md §6.5). Inside the transaction, so no member ever exists
+      // without one; parents can adjust it later within the hard floors.
+      await assignDefaultPolicy(tx, { familyId: invite.familyId, userId: user.id, role: invite.role });
 
       return { userId: user.id };
     } catch (error) {

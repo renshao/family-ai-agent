@@ -9,12 +9,18 @@ import { loadConfig } from "./config.ts";
 import { createDatabase } from "./db/client.ts";
 import { runMigrations } from "./db/migrate.ts";
 import { createMailer } from "./mail/mailer.ts";
+import { assignMissingPolicies } from "./policy/service.ts";
 
 const config = loadConfig();
 const { db, pool } = createDatabase(config.DATABASE_URL);
 
 // Never serve requests against an out-of-date schema.
 await runMigrations(db);
+
+// Give every member without a policy their role default (PLAN.md §6.5), e.g.
+// members created before the policy engine existed.
+const backfilled = await assignMissingPolicies(db);
+if (backfilled > 0) console.info(`Assigned default policies to ${backfilled} member(s).`);
 
 const auth = createAuth(db, config, createMailer(config));
 const app = createApp({ db, auth, config });
