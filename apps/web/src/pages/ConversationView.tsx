@@ -2,14 +2,17 @@
  * One conversation: history (loading older pages as you scroll up), live
  * updates, the streamed agent reply and typing indicator, and the composer.
  */
+import { isMinorRole, type ChatMessage } from "@family-ai/shared";
 import { Info } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
+import { AskForTime } from "../components/AskForTime.tsx";
 import { Composer } from "../components/Composer.tsx";
 import { MessageList } from "../components/MessageList.tsx";
 import { Screen } from "../components/Screen.tsx";
 import { Button, buttonVariants } from "../components/ui/button.tsx";
 import { conversationTitle, useAgent, useChat, useChatStore, useDirectoryIndex } from "../lib/chat-context.tsx";
+import { timeGateNoticeKind } from "../lib/time-gate-notice.ts";
 
 /** Within this many px of the bottom counts as "at the bottom" (new messages keep it scrolled down). */
 const STICK_TO_BOTTOM_PX = 120;
@@ -149,11 +152,32 @@ export function ConversationViewPage() {
           onDiscard={(tempId) => store.discard(id, tempId)}
         />
       )}
+      {thread && <TimeGatePrompt messages={thread.messages} meId={meId} />}
       {thread?.status === "ready" && thread.messages.length === 0 && thread.outbox.length === 0 && !isGroup && (
         <p className="p-6 text-center text-sm text-neutral-500">
           This is your private chat with {title}. Only you can see it.
         </p>
       )}
     </Screen>
+  );
+}
+
+/**
+ * Step 5: when the newest message is the assistant's "quiet time" or "out of
+ * turns" notice in reply to this teen or kid, offer to ask a parent for more
+ * time right there. Only for the member whose message triggered it (in a
+ * group, the notice is about whoever asked), and dismissable.
+ */
+function TimeGatePrompt(props: { messages: readonly ChatMessage[]; meId: string }) {
+  const role = useChat((s) => s.me.role);
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const last = props.messages.at(-1);
+  const kind = last ? timeGateNoticeKind(last) : null;
+  const trigger = props.messages.at(-2);
+  if (!last || !kind || !isMinorRole(role) || dismissed === last.id || trigger?.senderUserId !== props.meId) return null;
+  return (
+    <div className="px-4 pb-4">
+      <AskForTime kind={kind === "quiet_hours" ? "extra_time" : "extra_turns"} onClose={() => setDismissed(last.id)} />
+    </div>
   );
 }

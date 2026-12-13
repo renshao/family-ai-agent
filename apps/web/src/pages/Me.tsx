@@ -1,13 +1,17 @@
 /**
  * "Me" / settings screen: who you are, notifications on this device, adding
- * a passkey, inviting family members (admins), and signing out. Keeps the
- * step-0 features of the old home screen.
+ * a passkey, inviting family members (admins), and signing out. Teens and
+ * kids also see what their parents can see, their limits, and ways to ask
+ * for more time or a new handle; parents get a link to the parents' area.
  */
-import { ROLES, type CreateInviteResponse, type Role } from "@family-ai/shared";
+import { ROLES, isMinorRole, type CreateInviteResponse, type Role } from "@family-ai/shared";
+import { ShieldCheck } from "lucide-react";
+import { Link } from "react-router";
 import { useEffect, useState, type FormEvent } from "react";
+import { MyOversight } from "../components/MyOversight.tsx";
 import { Screen } from "../components/Screen.tsx";
 import { Avatar } from "../components/ui/avatar.tsx";
-import { Button } from "../components/ui/button.tsx";
+import { Button, buttonVariants } from "../components/ui/button.tsx";
 import { Input, Label } from "../components/ui/input.tsx";
 import { ApiError, api } from "../lib/api.ts";
 import { authClient } from "../lib/auth-client.ts";
@@ -40,6 +44,12 @@ export function MePage() {
             </p>
           </div>
         </div>
+        {isMinorRole(me.role) && <MyOversight />}
+        {me.role === "parent" && (
+          <Link to="/parents" className={buttonVariants({ variant: "outline" })}>
+            <ShieldCheck className="size-5" aria-hidden /> Parents' area
+          </Link>
+        )}
         <Notifications />
         {me.isAdmin && <InviteForm />}
         <AddPasskey />
