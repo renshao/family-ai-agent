@@ -4,8 +4,9 @@
  * Levels, from the merged policy (lowest of everyone present, §6.2):
  * - `none`: no calendar tools.
  * - `read`: `list_calendar_events`.
- * - `propose`: also `propose_calendar_event`, which files a `calendar_event`
- *   approval for a parent to decide; nothing is written to the calendar
+ * - `propose`: also `propose_calendar_event`, which checks the event text
+ *   (stage `output`) and files a `calendar_event` approval for a parent to
+ *   decide; nothing is written to the calendar
  *   until a parent approves (see `integrations/caldav/approval-handler.ts`).
  * - `write`: `list_calendar_events` and `create_calendar_event`, which writes
  *   directly. Kids never get `write` (hard floor 5), re-checked here.
@@ -213,6 +214,11 @@ export function toEventPayload(input: EventInput, timezone: string): CalendarEve
   return parsed.success ? parsed.data : { error: "That event isn't valid." };
 }
 
+/** The free text of an event (what moderation checks). */
+function eventText(event: CalendarEventPayload): string {
+  return [event.title, event.location, event.notes].filter(Boolean).join("\n");
+}
+
 /** Describes an event payload in one line, for confirmations. */
 function describeEvent(event: CalendarEventPayload): string {
   const when = event.allDay
@@ -237,6 +243,11 @@ export const proposeCalendarEventTool = defineTool({
   async execute(input, env) {
     const payload = toEventPayload(input, env.timezone);
     if ("error" in payload) return { status: "error", message: payload.error };
+
+    // The model wrote the event text; check it before it becomes a request
+    // that parents see (and, once approved, the whole family's calendar).
+    const check = await env.moderate({ stage: "output", content: eventText(payload), context: "A calendar event the assistant wants to propose" });
+    if (check.verdict === "block") return { status: "blocked", log: { event: payload } };
 
     // The proposal is a pending `approvals` row on the member's behalf.
     // Nothing reaches the calendar until a parent approves it.
@@ -282,8 +293,7 @@ export const createCalendarEventTool = defineTool({
     // calendar apps, outside this chat. The model wrote its text, so check it
     // like a reply before it leaves the server. Moderation failures fail
     // closed (blocked) for this stage when a minor is present.
-    const text = [payload.title, payload.location, payload.notes].filter(Boolean).join("\n");
-    const check = await env.moderate({ stage: "output", content: text, context: "A calendar event the assistant wants to add" });
+    const check = await env.moderate({ stage: "output", content: eventText(payload), context: "A calendar event the assistant wants to add" });
     if (check.verdict === "block") return { status: "blocked", log: { event: payload } };
 
     const calendar = await loadFamilyCalendar(env.db, env.services, env.familyId);

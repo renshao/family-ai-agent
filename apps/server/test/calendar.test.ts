@@ -324,6 +324,17 @@ describe("calendar tools in a turn", () => {
     expect((await t.history(teen.dmId)).at(-1)?.body).toContain("a parent will approve or decline");
   });
 
+  it("files no proposal whose text fails moderation", async () => {
+    const llm = toolLlm(callOnce("propose_calendar_event", { title: `Party ${MARK.explicit}`, date: "2026-12-19" }));
+    const t = await toolSetup(testDb, { llm, services: calendarServices(fakeCalendar().factory) });
+    const teen = await t.member("teen", "sam");
+    await configureCalendar(t.family.id);
+    await t.say(teen.cookie, teen.dmId, "Add a party");
+    expect(await testDb.db.select().from(approvals).where(eq(approvals.familyId, t.family.id))).toEqual([]);
+    const [call] = await t.toolCallsOf((await t.lastTurn(teen.dmId)).id);
+    expect(call).toMatchObject({ status: "blocked", moderationVerdict: "block" });
+  });
+
   it("a parent's create writes to the calendar after checking the event text", async () => {
     const calendar = fakeCalendar();
     const llm = toolLlm(callOnce("create_calendar_event", { title: "Date night", date: "2026-12-19", startTime: "19:00" }));
