@@ -112,6 +112,7 @@ export async function toolSetup(testDb: TestDatabase, options: ToolSetupOptions)
     auth: createAuth(testDb.db, config, recordingMailer()),
     config,
     chat,
+    tools: options.services,
   });
   const family = await createFamily(testDb.db);
 

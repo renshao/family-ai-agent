@@ -61,8 +61,9 @@ const jobs: RunningJobs | null = llm
     })
   : null;
 
-// Services behind the agent's tools (web search, ...). Each tool is only
-// offered when the merged policy permits it and its service is configured.
+// Services behind the agent's tools (web search, calendar, ...), shared with
+// the routes that manage them. Each tool is only offered when the merged
+// policy permits it and its service is configured.
 const toolServices = createToolServices(config);
 
 const agent = createAgentRunner({
@@ -85,7 +86,7 @@ const chat = createChatServices({
   onUserMessage: (message, conversation, services) => agent.onUserMessage(message, conversation, services),
 });
 if (!chat.notifier.enabled) console.info("Web push is disabled (no VAPID keys configured).");
-const app = createApp({ db, auth, config, chat });
+const app = createApp({ db, auth, config, chat, tools: toolServices });
 
 const server = serve({ fetch: app.fetch, port: config.PORT }, (info) => {
   console.info(`Server listening on port ${info.port} (public URL ${config.PUBLIC_URL})`);

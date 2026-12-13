@@ -4,23 +4,39 @@
  * fakes, so no unit test touches the network.
  */
 import type { Config } from "../config.ts";
+import { tsdavCalendarClientFactory, type CalendarClientFactory } from "../integrations/caldav/client.ts";
+import { createSecretBox, type SecretBox } from "../integrations/secret-box.ts";
+import { createWebPushSend, type PushSend } from "../push/web-push.ts";
 import { createOpenRouterSearchProvider, type SearchProvider } from "./web-search.ts";
 
 /** The services behind the tools. A null service means its tool is not offered. */
 export type ToolServices = {
   /** Web search backend, or null without an OpenRouter key. */
   search: SearchProvider | null;
+  /**
+   * Opens and seals integration secrets, or null without
+   * `INTEGRATIONS_ENCRYPTION_KEY` (then no integration, such as the
+   * calendar, can be set up or used).
+   */
+  secretBox: SecretBox | null;
+  /** Builds CalDAV clients for the family calendar. */
+  calendarClients: CalendarClientFactory;
+  /** Web push, for telling parents about calendar proposals; null when push is off. */
+  pushSend: PushSend | null;
 };
 
 /**
  * Builds the production services from the config.
  *
- * @param config Server config; only the OpenRouter key and app name are read.
+ * @param config Server config.
  * @returns Services; those that need a key are null when it is missing.
  */
-export function createToolServices(config: Pick<Config, "OPENROUTER_API_KEY" | "APP_NAME">): ToolServices {
+export function createToolServices(config: Config): ToolServices {
   const openRouter = config.OPENROUTER_API_KEY ? { apiKey: config.OPENROUTER_API_KEY, appName: config.APP_NAME } : null;
   return {
     search: openRouter ? createOpenRouterSearchProvider(openRouter) : null,
+    secretBox: config.INTEGRATIONS_ENCRYPTION_KEY ? createSecretBox(config.INTEGRATIONS_ENCRYPTION_KEY) : null,
+    calendarClients: tsdavCalendarClientFactory,
+    pushSend: createWebPushSend(config),
   };
 }

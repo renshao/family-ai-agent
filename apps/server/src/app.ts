@@ -19,10 +19,12 @@ import type { AppEnv } from "./routes/context.ts";
 import { dashboardRoutes } from "./routes/dashboard.ts";
 import { chatRoutes } from "./routes/conversations.ts";
 import { factRoutes } from "./routes/facts.ts";
+import { integrationRoutes } from "./routes/integrations.ts";
 import { inviteRoutes } from "./routes/invites.ts";
 import { meRoutes } from "./routes/me.ts";
 import { policyRoutes } from "./routes/policies.ts";
 import { pushRoutes } from "./routes/push.ts";
+import { createToolServices, type ToolServices } from "./tools/services.ts";
 
 /**
  * Builds the Hono app with every route mounted under `/api`.
@@ -36,6 +38,8 @@ import { pushRoutes } from "./routes/push.ts";
  * @param deps.pushSend Web-push transport for parent notifications about
  *   approval requests and weekly digests. Defaults to the real sender when
  *   VAPID keys are configured; tests pass a fake (or null for none).
+ * @param deps.tools Services behind the agent's tools (calendar, files,
+ *   speech), shared with the agent loop. Built from `config` when omitted.
  */
 export function createApp(deps: {
   db: Database;
@@ -44,11 +48,13 @@ export function createApp(deps: {
   chat?: ChatServices;
   approvalHandlers?: ApprovalHandlers;
   pushSend?: PushSend | null;
+  tools?: ToolServices;
 }) {
   const app = new Hono<AppEnv>();
   const chat = deps.chat ?? createChatServices({ db: deps.db, config: deps.config });
   const pushSend = deps.pushSend === undefined ? createWebPushSend(deps.config) : deps.pushSend;
   const approvalHandlers: ApprovalHandlers = { ...builtinApprovalHandlers(), ...deps.approvalHandlers };
+  const tools = deps.tools ?? createToolServices(deps.config);
 
   // better-auth handles everything under /api/auth: passkeys, magic links,
   // sessions, sign-out and invite acceptance.
@@ -68,6 +74,7 @@ export function createApp(deps: {
   app.route("/api/access", accessRoutes(deps));
   app.route("/api/dashboard", dashboardRoutes(deps));
   app.route("/api/agent", agentRoutes(deps));
+  app.route("/api/integrations", integrationRoutes({ db: deps.db, auth: deps.auth, tools }));
   app.route("/api", chatRoutes({ auth: deps.auth, chat }));
   app.route("/api/push", pushRoutes({ auth: deps.auth, chat }));
 

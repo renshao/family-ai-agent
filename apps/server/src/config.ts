@@ -52,6 +52,26 @@ const EnvSchema = z.object({
   VAPID_PRIVATE_KEY: z.string().min(1).optional(),
 
   /**
+   * Key that encrypts integration secrets at rest (`integrations.config_encrypted`,
+   * e.g. the family's iCloud app-specific password), with AES-256-GCM: 32 random
+   * bytes, base64-encoded (generate with `openssl rand -base64 32`). Optional:
+   * without it, integrations (the family calendar) can't be set up or used,
+   * because secrets are never stored in plain text. Changing it makes stored
+   * integrations unreadable; they then have to be set up again.
+   */
+  INTEGRATIONS_ENCRYPTION_KEY: z
+    .string()
+    .refine((value) => Buffer.from(value, "base64").length === 32, "Must be 32 bytes, base64-encoded.")
+    .optional(),
+
+  /**
+   * Directory for files the server stores itself: generated images and
+   * cached speech audio (under `attachments/`). Relative paths are resolved
+   * against the server's working directory. Mount a volume here in Docker.
+   */
+  DATA_DIR: z.string().min(1).default("./data"),
+
+  /**
    * Contact for push services, as a `mailto:` or `https:` URL. Push services
    * use it to reach the operator if the install misbehaves.
    */

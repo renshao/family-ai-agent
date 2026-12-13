@@ -10,6 +10,7 @@ export * from "./dashboard.ts";
 export * from "./enums.ts";
 export * from "./facts.ts";
 export * from "./handles.ts";
+export * from "./integrations.ts";
 export * from "./invites.ts";
 export * from "./policy.ts";
 export * from "./policy-defaults.ts";

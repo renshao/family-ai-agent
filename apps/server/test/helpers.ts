@@ -6,6 +6,8 @@
  * TEST_DATABASE_URL to use a server other than the dev default.
  */
 import { randomBytes } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import pg from "pg";
 import type { Config } from "../src/config.ts";
 import { createDatabase, type Database } from "../src/db/client.ts";
@@ -80,6 +82,10 @@ export function testConfig(databaseUrl: string): Config {
     VAPID_PUBLIC_KEY: undefined,
     VAPID_PRIVATE_KEY: undefined,
     VAPID_SUBJECT: undefined,
+    // Integrations (the calendar) are off unless a test sets a key.
+    INTEGRATIONS_ENCRYPTION_KEY: undefined,
+    // Files go to a scratch directory, never into the repository.
+    DATA_DIR: join(tmpdir(), "family-ai-test-data"),
   };
 }
 
