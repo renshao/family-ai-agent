@@ -73,7 +73,7 @@ export async function buildTurnContext(db: DbOrTx, input: BuildContextInput): Pr
   const summary = await usableSummary(db, input);
   const recent = await recentVisibleMessages(db, input, summary?.upToMessageId ?? null);
   const facts = await visibleFacts(db, input.familyId, input.memberIds);
-  const handles = await handleMap(db, input.familyId);
+  const handles = await familyHandleMap(db, input.familyId);
 
   return {
     summary: summary?.text ?? null,
@@ -206,7 +206,7 @@ async function visibleFacts(db: DbOrTx, familyId: string, memberIds: string[]): 
 }
 
 /** Map from user/agent id (lowercase) to @handle, for rendering mention tokens. */
-async function handleMap(db: DbOrTx, familyId: string): Promise<Map<string, string>> {
+export async function familyHandleMap(db: DbOrTx, familyId: string): Promise<Map<string, string>> {
   const people = await db.select({ id: users.id, handle: users.handle }).from(users).where(eq(users.familyId, familyId));
   const bots = await db.select({ id: agents.id, handle: agents.handle }).from(agents).where(eq(agents.familyId, familyId));
   return new Map([...people, ...bots].map((row) => [row.id.toLowerCase(), row.handle]));
