@@ -5,6 +5,7 @@
  */
 import type { Role } from "./enums.ts";
 import { POLICY_SCHEMA_VERSION, type AccessConfig, type ModelsConfig, type PolicyConfig } from "./policy.ts";
+import { copyPolicyData } from "./policy-rules.ts";
 
 /**
  * Default models, as OpenRouter ids.
@@ -159,5 +160,5 @@ export const DEFAULT_POLICY_NAMES: Record<Role, string> = {
  */
 export function defaultPolicyConfig(role: Role): PolicyConfig {
   const source = role === "parent" ? PARENT_DEFAULT : role === "teen" ? TEEN_DEFAULT : KID_DEFAULT;
-  return structuredClone(source);
+  return copyPolicyData(source);
 }

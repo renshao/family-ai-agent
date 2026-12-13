@@ -225,8 +225,16 @@ export const EffectivePolicy = z.object({
   schemaVersion: z.literal(POLICY_SCHEMA_VERSION),
   /** The triggering member's own access rules (not merged). */
   access: AccessConfig,
-  /** Merged content rules: strictest action per category, all custom rules combined. */
-  content: ContentConfig,
+  /**
+   * Merged content rules: strictest action per category, all custom rules
+   * combined. `customRules` has no 20-rule cap here: it is the union of every
+   * member's rules, and dropping one to fit a cap would silently weaken a
+   * parent's setting.
+   */
+  content: ContentConfig.extend({
+    /** Every present member's custom rules, de-duplicated. All of them apply. */
+    customRules: z.array(z.string().trim().min(1).max(300)),
+  }),
   /** Behaviour of the most restrictive member, with streaming and tutor mode merged. */
   behavior: BehaviorConfig,
   /** Merged tool permissions: strictest of everyone. */
