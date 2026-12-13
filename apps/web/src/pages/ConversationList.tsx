@@ -3,7 +3,7 @@
  * pinned at the top, unread badges, and buttons for a new group and settings.
  */
 import { renderMentions, type ChatMessage, type ConversationSummary, type DirectoryEntry } from "@family-ai/shared";
-import { BellOff, Plus, Settings } from "lucide-react";
+import { BellOff, Plus, Settings, ShieldCheck } from "lucide-react";
 import { useMemo } from "react";
 import { Link } from "react-router";
 import { SetupBanner } from "../components/Banners.tsx";
@@ -22,6 +22,7 @@ export function ConversationListPage() {
   const directoryIndex = useDirectoryIndex();
   const agent = useAgent();
   const meId = useChat((s) => s.me.id);
+  const role = useChat((s) => s.me.role);
 
   // Agent DM first, then most recent activity (same order as the server).
   const sorted = useMemo(
@@ -42,6 +43,12 @@ export function ConversationListPage() {
       }
       actions={
         <>
+          {/* The parents' area: parents only. Teens and kids never see this entry (the server refuses them too). */}
+          {role === "parent" && (
+            <Link to="/parents" aria-label="Parents' area" className={buttonVariants({ variant: "ghost", size: "icon" })}>
+              <ShieldCheck className="size-6" />
+            </Link>
+          )}
           <Link to="/new" aria-label="New group" className={buttonVariants({ variant: "ghost", size: "icon" })}>
             <Plus className="size-6" />
           </Link>

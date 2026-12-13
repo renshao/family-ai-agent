@@ -3,10 +3,10 @@
  * else needs a session and runs inside the chat store.
  */
 import type { MeResponse } from "@family-ai/shared";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useNavigate, useParams } from "react-router";
 import { ApiError, api } from "./lib/api.ts";
-import { ChatProvider } from "./lib/chat-context.tsx";
+import { ChatProvider, useChat } from "./lib/chat-context.tsx";
 import { syncPushSubscription } from "./lib/push.ts";
 import { startServiceWorker } from "./lib/pwa.ts";
 import { ConversationListPage } from "./pages/ConversationList.tsx";
@@ -15,6 +15,13 @@ import { GroupInfoPage } from "./pages/GroupInfo.tsx";
 import { InvitePage } from "./pages/Invite.tsx";
 import { MePage } from "./pages/Me.tsx";
 import { NewGroupPage } from "./pages/NewGroup.tsx";
+import { ApprovalsPage } from "./pages/parents/Approvals.tsx";
+import { AuditPage } from "./pages/parents/Audit.tsx";
+import { ChildConversationPage } from "./pages/parents/ChildConversation.tsx";
+import { ChildDetailPage } from "./pages/parents/ChildDetail.tsx";
+import { FlaggedPage } from "./pages/parents/Flagged.tsx";
+import { ParentsHomePage } from "./pages/parents/ParentsHome.tsx";
+import { SummariesPage } from "./pages/parents/Summaries.tsx";
 import { SignInPage } from "./pages/SignIn.tsx";
 import { Page } from "./ui.tsx";
 
@@ -85,8 +92,27 @@ function SignedIn() {
         <Route path="/c/:id/info" element={<GroupInfoPage />} />
         <Route path="/new" element={<NewGroupPage />} />
         <Route path="/me" element={<MePage />} />
+        {/* Parents' area. `/parents` is fixed: safety-alert notifications link to it. */}
+        <Route path="/parents" element={<ParentsOnly><ParentsHomePage /></ParentsOnly>} />
+        <Route path="/parents/flagged" element={<ParentsOnly><FlaggedPage /></ParentsOnly>} />
+        <Route path="/parents/approvals" element={<ParentsOnly><ApprovalsPage /></ParentsOnly>} />
+        <Route path="/parents/summaries" element={<ParentsOnly><SummariesPage /></ParentsOnly>} />
+        <Route path="/parents/audit" element={<ParentsOnly><AuditPage /></ParentsOnly>} />
+        <Route path="/parents/children/:id" element={<ParentsOnly><ChildDetailPage /></ParentsOnly>} />
+        <Route path="/parents/children/:id/c/:conversationId" element={<ParentsOnly><ChildConversationPage /></ParentsOnly>} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </ChatProvider>
   );
+}
+
+/**
+ * Shows its children only to parents (and, with `admin`, only to admins);
+ * everyone else is sent home. A convenience only: the server refuses these
+ * APIs to teens and kids whatever the client does.
+ */
+function ParentsOnly(props: { admin?: boolean; children: ReactNode }) {
+  const me = useChat((s) => s.me);
+  if (me.role !== "parent" || (props.admin && !me.isAdmin)) return <Navigate to="/" replace />;
+  return <>{props.children}</>;
 }
