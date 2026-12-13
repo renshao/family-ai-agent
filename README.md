@@ -66,3 +66,7 @@ docker compose exec server node src/cli/bootstrap.ts \
 ```
 
 Caddy obtains the HTTPS certificate automatically.
+
+## License
+
+[Apache License 2.0](LICENSE)

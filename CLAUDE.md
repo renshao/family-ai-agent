@@ -100,7 +100,11 @@ These mirror PLAN.md §2 and must never be weakened by a code change:
 
 ## Commands
 
-pnpm is not installed globally on this machine (Node 26 has no corepack); run it via `npx -y pnpm@12.29.0`.
+pnpm 12 is installed at `~/Library/pnpm/bin/pnpm`. That directory is on the user's fish PATH but not
+on zsh's, so in Claude's shell run `export PATH=$HOME/Library/pnpm/bin:$PATH` first (or use the full path).
+
+`.env` holds local secrets (e.g. the OpenRouter API key) and is gitignored: never read it aloud,
+print it, or commit it. Document new variables in `.env.example` with empty values.
 
 ```sh
 docker compose -f compose.dev.yaml up -d   # dev Postgres 18 (required by server tests)

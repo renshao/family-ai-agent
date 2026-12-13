@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "description": "Installable web app (PWA) for family members.",
+  "license": "Apache-2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",

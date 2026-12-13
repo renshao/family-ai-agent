@@ -2,6 +2,7 @@
   "name": "family-ai",
   "private": true,
   "description": "Self-hostable family chat with an AI agent and enforced kid safety.",
+  "license": "Apache-2.0",
   "type": "module",
   "packageManager": "pnpm@12.29.0",
   "engines": {
