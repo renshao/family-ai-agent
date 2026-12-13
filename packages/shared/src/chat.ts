@@ -1,0 +1,509 @@
+/**
+ * Chat contracts shared by the server and the web app (build step 1):
+ * conversations, messages, the family directory, request bodies, the
+ * realtime events sent over the WebSocket, and pure helpers for @mentions.
+ *
+ * Mentions are stored in `messages.body` as `<@uuid>` tokens (PLAN.md §5), so
+ * renaming a handle never breaks old messages. Members type `@handle`; the
+ * server turns it into a token with {@link encodeMentions}, and clients turn
+ * tokens back into `@handle` with {@link renderMentions} or
+ * {@link splitMentions}.
+ */
+import { z } from "zod";
+import {
+  AGENT_MODES,
+  CONVERSATION_KINDS,
+  MENTIONED_KINDS,
+  MESSAGE_STATUSES,
+  ROLES,
+  SENDER_KINDS,
+  type MentionedKind,
+} from "./enums.ts";
+
+// ---------------------------------------------------------------------------
+// Limits
+// ---------------------------------------------------------------------------
+
+/** Longest message body a member may post, in characters (after mention encoding). */
+export const MESSAGE_BODY_MAX_LENGTH = 4000;
+
+/** Longest group title, in characters. */
+export const CONVERSATION_TITLE_MAX_LENGTH = 80;
+
+/** Most members (besides the creator) a group can be created or extended with in one request. */
+export const MAX_MEMBERS_PER_REQUEST = 50;
+
+/** Messages returned per history page when the client does not ask for a size. */
+export const DEFAULT_MESSAGE_PAGE_SIZE = 50;
+
+/** Largest history page a client may request. */
+export const MAX_MESSAGE_PAGE_SIZE = 100;
+
+/** A UUID as sent over the API (all our ids are UUIDv7). */
+const Id = z.uuid();
+
+// ---------------------------------------------------------------------------
+// Family directory
+// ---------------------------------------------------------------------------
+
+/**
+ * One mentionable participant of the family: a member or the family's agent.
+ * The web app uses the directory to show names, autocomplete @mentions and
+ * render `<@uuid>` tokens.
+ */
+export const DirectoryEntry = z.object({
+  /** `user` for a family member, `agent` for the family's AI agent. */
+  kind: z.enum(MENTIONED_KINDS),
+  /** User or agent id (UUIDv7). This is the id inside `<@uuid>` mention tokens. */
+  id: Id,
+  /** The @handle, lowercase, unique within the family across users and agents. */
+  handle: z.string(),
+  /** Name shown in chat. */
+  displayName: z.string(),
+  /** Family role for members; null for the agent. */
+  role: z.enum(ROLES).nullable(),
+  /** Avatar URL, or null for the default avatar. */
+  avatarUrl: z.string().nullable(),
+  /**
+   * False for suspended members. They stay in the directory so old messages
+   * still render their name, but they cannot be mentioned or added to groups.
+   */
+  active: z.boolean(),
+});
+export type DirectoryEntry = z.infer<typeof DirectoryEntry>;
+
+/** Response of `GET /api/directory`: everyone in the caller's family, plus the agent. */
+export const DirectoryResponse = z.object({
+  /** Members (active and suspended) and the agent, in no particular order. */
+  entries: z.array(DirectoryEntry),
+});
+export type DirectoryResponse = z.infer<typeof DirectoryResponse>;
+
+// ---------------------------------------------------------------------------
+// Messages
+// ---------------------------------------------------------------------------
+
+/** One @mention inside a message. */
+export const Mention = z.object({
+  /** Whether a member or the agent was mentioned. */
+  kind: z.enum(MENTIONED_KINDS),
+  /** Id of the mentioned user or agent. */
+  id: Id,
+});
+export type Mention = z.infer<typeof Mention>;
+
+/**
+ * A message as sent to clients.
+ *
+ * Visibility rule for bodies: `body` is non-null ONLY when `status` is
+ * `visible`. Pending, blocked and deleted messages are sent as placeholders
+ * (no body, no mentions) so a client can never show text that moderation has
+ * not cleared or that its author hid.
+ */
+export const ChatMessage = z.object({
+  /** Message id (UUIDv7, so it also orders messages by time). */
+  id: Id,
+  /** Conversation the message belongs to. */
+  conversationId: Id,
+  /** Who wrote it: a member, the agent, or the server (`system`). */
+  senderKind: z.enum(SENDER_KINDS),
+  /** The member who wrote it; set if and only if `senderKind` is `user`. */
+  senderUserId: Id.nullable(),
+  /** The agent turn that produced it (agent replies and system notices), or null. */
+  turnId: Id.nullable(),
+  /** Lifecycle state; see `MESSAGE_STATUSES`. */
+  status: z.enum(MESSAGE_STATUSES),
+  /** Text with `<@uuid>` mention tokens, or null unless `status` is `visible`. */
+  body: z.string().nullable(),
+  /** Mentions in the body; empty unless `status` is `visible`. */
+  mentions: z.array(Mention),
+  /** When the message was sent (ISO 8601). */
+  createdAt: z.string(),
+  /** When the message was last edited (ISO 8601), or null if never. */
+  editedAt: z.string().nullable(),
+});
+export type ChatMessage = z.infer<typeof ChatMessage>;
+
+/** Response of `GET /api/conversations/:id/messages`: one page of history. */
+export const MessagePage = z.object({
+  /** Messages, oldest first. */
+  messages: z.array(ChatMessage),
+  /** Pass as `before` to load the next (older) page; null when there is no more history. */
+  nextCursor: Id.nullable(),
+});
+export type MessagePage = z.infer<typeof MessagePage>;
+
+/** Query of `GET /api/conversations/:id/messages`. */
+export const MessagePageQuery = z.object({
+  /** Return messages strictly older than this message id. Omit for the newest page. */
+  before: Id.optional(),
+  /** Page size, 1–{@link MAX_MESSAGE_PAGE_SIZE}. */
+  limit: z.coerce.number().int().min(1).max(MAX_MESSAGE_PAGE_SIZE).default(DEFAULT_MESSAGE_PAGE_SIZE),
+});
+export type MessagePageQuery = z.infer<typeof MessagePageQuery>;
+
+/** Body of `POST /api/conversations/:id/messages`. */
+export const PostMessageRequest = z.object({
+  /**
+   * The text as typed, with `@handle` mentions. The server resolves handles
+   * to `<@uuid>` tokens itself; tokens sent by the client are re-checked
+   * against the family directory, never trusted.
+   */
+  body: z.string().trim().min(1).max(MESSAGE_BODY_MAX_LENGTH),
+});
+export type PostMessageRequest = z.infer<typeof PostMessageRequest>;
+
+/** Body of `POST /api/conversations/:id/read`. */
+export const MarkReadRequest = z.object({
+  /** Newest message the member has now seen. The read marker only ever moves forward. */
+  messageId: Id,
+});
+export type MarkReadRequest = z.infer<typeof MarkReadRequest>;
+
+// ---------------------------------------------------------------------------
+// Conversations
+// ---------------------------------------------------------------------------
+
+/** A conversation as listed for one member (per-member fields: unread count, muted). */
+export const ConversationSummary = z.object({
+  /** Conversation id (UUIDv7). */
+  id: Id,
+  /** `group` or `agent_dm` (the member's private chat with the agent). */
+  kind: z.enum(CONVERSATION_KINDS),
+  /** Group title; null for agent DMs, which show the agent's name. */
+  title: z.string().nullable(),
+  /** In groups: whether the agent replies only when @mentioned, or always. Agent DMs always reply. */
+  agentMode: z.enum(AGENT_MODES),
+  /** Ids of the current human members (the agent is implicit and not listed). */
+  memberIds: z.array(Id),
+  /** Member who created the conversation; for an agent DM, its owner. Null if that account is gone. */
+  createdBy: Id.nullable(),
+  /**
+   * Time of the newest message (ISO 8601), or the creation time while the
+   * conversation is empty. Sorts the list.
+   */
+  lastMessageAt: z.string(),
+  /** Newest message, for the list preview (a placeholder if not visible), or null if empty. */
+  lastMessage: ChatMessage.nullable(),
+  /** Visible messages from others newer than the caller's read marker (and since they joined). */
+  unreadCount: z.number().int().nonnegative(),
+  /** Whether the caller muted push notifications for this conversation. */
+  muted: z.boolean(),
+});
+export type ConversationSummary = z.infer<typeof ConversationSummary>;
+
+/** Response of `GET /api/conversations`: the caller's agent DM first, then by latest activity. */
+export const ConversationListResponse = z.object({
+  /** The caller's current conversations. */
+  conversations: z.array(ConversationSummary),
+});
+export type ConversationListResponse = z.infer<typeof ConversationListResponse>;
+
+/** A group title: trimmed, 1–{@link CONVERSATION_TITLE_MAX_LENGTH} characters. */
+export const ConversationTitle = z.string().trim().min(1).max(CONVERSATION_TITLE_MAX_LENGTH);
+
+/** Body of `POST /api/conversations`: create a group. The creator always becomes a member. */
+export const CreateGroupRequest = z.object({
+  /** Group title shown in the conversation list. */
+  title: ConversationTitle,
+  /** Other family members to add. Must be active members of the caller's family. */
+  memberIds: z.array(Id).max(MAX_MEMBERS_PER_REQUEST).default([]),
+  /** Whether the agent replies only when @mentioned (default) or to every message. */
+  agentMode: z.enum(AGENT_MODES).default("mention"),
+});
+export type CreateGroupRequest = z.infer<typeof CreateGroupRequest>;
+
+/** Body of `PATCH /api/conversations/:id`: rename a group or change its agent mode. */
+export const UpdateConversationRequest = z
+  .object({
+    /** New group title. */
+    title: ConversationTitle.optional(),
+    /** New agent mode. */
+    agentMode: z.enum(AGENT_MODES).optional(),
+  })
+  .refine((v) => v.title !== undefined || v.agentMode !== undefined, "Nothing to update.");
+export type UpdateConversationRequest = z.infer<typeof UpdateConversationRequest>;
+
+/** Body of `POST /api/conversations/:id/members`: add members to a group. */
+export const AddMembersRequest = z.object({
+  /** Family members to add. Already-current members are ignored. */
+  userIds: z.array(Id).min(1).max(MAX_MEMBERS_PER_REQUEST),
+});
+export type AddMembersRequest = z.infer<typeof AddMembersRequest>;
+
+/** Body of `PUT /api/conversations/:id/mute`. */
+export const SetMutedRequest = z.object({
+  /** True to stop push notifications for this conversation on all the caller's devices. */
+  muted: z.boolean(),
+});
+export type SetMutedRequest = z.infer<typeof SetMutedRequest>;
+
+// ---------------------------------------------------------------------------
+// Web push
+// ---------------------------------------------------------------------------
+
+/** Response of `GET /api/push/key` (404 `push_disabled` when the server has no VAPID keys). */
+export const PushKeyResponse = z.object({
+  /** VAPID public key (base64url), passed to `pushManager.subscribe` as `applicationServerKey`. */
+  publicKey: z.string(),
+});
+export type PushKeyResponse = z.infer<typeof PushKeyResponse>;
+
+/** Body of `POST /api/push/subscriptions`: the browser's `PushSubscription.toJSON()`. */
+export const PushSubscribeRequest = z.object({
+  /** Push service URL for this device. Must be HTTPS. */
+  endpoint: z.url({ protocol: /^https$/ }).max(2048),
+  /** Encryption keys issued by the browser. */
+  keys: z.object({
+    /** Device public key (base64url). */
+    p256dh: z.string().min(1).max(256),
+    /** Device auth secret (base64url). */
+    auth: z.string().min(1).max(256),
+  }),
+});
+export type PushSubscribeRequest = z.infer<typeof PushSubscribeRequest>;
+
+/** Body of `DELETE /api/push/subscriptions`. */
+export const PushUnsubscribeRequest = z.object({
+  /** Endpoint of the subscription to remove. Only the caller's own subscriptions are removed. */
+  endpoint: z.string().min(1).max(2048),
+});
+export type PushUnsubscribeRequest = z.infer<typeof PushUnsubscribeRequest>;
+
+/** JSON payload of a web push notification, read by the service worker. */
+export const PushPayload = z.object({
+  /** Notification title, e.g. "Mom in Dinner plans". */
+  title: z.string(),
+  /** Notification text: the message with mentions rendered, truncated. */
+  body: z.string(),
+  /** App path to open when tapped, e.g. "/c/<conversationId>". */
+  url: z.string(),
+  /** Conversation id, used as the notification tag so one conversation shows one notification. */
+  conversationId: Id,
+});
+export type PushPayload = z.infer<typeof PushPayload>;
+
+// ---------------------------------------------------------------------------
+// Realtime (WebSocket at /api/ws)
+// ---------------------------------------------------------------------------
+
+/**
+ * Events the server pushes over the WebSocket. Every event is sent only to
+ * current members of the conversation it concerns (or to one user).
+ */
+export const RealtimeEvent = z.discriminatedUnion("type", [
+  z.object({
+    /** Sent once after the socket is authenticated. */
+    type: z.literal("hello"),
+    /** The signed-in member this socket belongs to. */
+    userId: Id,
+  }),
+  z.object({
+    /** A new message (possibly a pending placeholder for an agent reply). */
+    type: z.literal("message.created"),
+    /** The message, with the body hidden unless visible. */
+    message: ChatMessage,
+  }),
+  z.object({
+    /** A message changed: status (pending → visible or blocked, or deleted) or body. */
+    type: z.literal("message.updated"),
+    /** The message as it now is, with the body hidden unless visible. */
+    message: ChatMessage,
+  }),
+  z.object({
+    /**
+     * A chunk of an agent reply being streamed. Only sent when the room's
+     * policy allows streaming; the final text always follows in
+     * `message.updated`, which replaces whatever the client assembled.
+     */
+    type: z.literal("message.delta"),
+    /** Conversation of the message. */
+    conversationId: Id,
+    /** The pending agent message being generated. */
+    messageId: Id,
+    /** Text to append to what the client has so far. */
+    delta: z.string(),
+  }),
+  z.object({
+    /** The agent started or stopped working on a reply. */
+    type: z.literal("agent.typing"),
+    /** Conversation the agent is replying in. */
+    conversationId: Id,
+    /** True while the agent is working; false when it finishes or gives up. */
+    typing: z.boolean(),
+  }),
+  z.object({
+    /**
+     * Conversation details or membership changed (or the conversation was
+     * created). Clients refetch `GET /api/conversations/:id`; a 404 means the
+     * receiver is no longer a member.
+     */
+    type: z.literal("conversation.updated"),
+    /** The conversation that changed. */
+    conversationId: Id,
+  }),
+  z.object({
+    /** A member's read marker moved forward (syncs unread counts across their devices). */
+    type: z.literal("read"),
+    /** Conversation that was read. */
+    conversationId: Id,
+    /** Member who read it. */
+    userId: Id,
+    /** Their new read marker. */
+    messageId: Id,
+  }),
+]);
+export type RealtimeEvent = z.infer<typeof RealtimeEvent>;
+
+/** Messages a client may send over the WebSocket. Anything else is ignored. */
+export const ClientRealtimeMessage = z.discriminatedUnion("type", [
+  z.object({
+    /**
+     * Which conversation this device has open and in the foreground (null for
+     * none). The server skips push notifications for a conversation the
+     * member is looking at right now.
+     */
+    type: z.literal("viewing"),
+    /** Open conversation id, or null when none is open or the app is in the background. */
+    conversationId: Id.nullable(),
+  }),
+]);
+export type ClientRealtimeMessage = z.infer<typeof ClientRealtimeMessage>;
+
+// ---------------------------------------------------------------------------
+// Mention helpers (pure; used by both server and client)
+// ---------------------------------------------------------------------------
+
+/** The minimum a mention helper needs to know about a directory entry. */
+export type MentionTarget = Pick<DirectoryEntry, "kind" | "id" | "handle"> & {
+  /** Inactive (suspended) entries render but are never turned into new mentions. */
+  active?: boolean;
+};
+
+/** Matches one stored mention token, `<@uuid>`; group 1 is the id. */
+const MENTION_TOKEN = /<@([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})>/g;
+
+/**
+ * Matches a typed `@handle` that is not part of a word or email address
+ * (preceded by start of text or a non-word, non-@ character). Group 1 is the
+ * prefix, group 2 the handle. Case-insensitive; handles are lowercase.
+ */
+const TYPED_MENTION = /(^|[^\w@])@([A-Za-z][A-Za-z0-9_]{0,19})(?![A-Za-z0-9_])/g;
+
+/** Builds the stored token for a mention of `id`. */
+export function mentionToken(id: string): string {
+  return `<@${id.toLowerCase()}>`;
+}
+
+/**
+ * Turns typed text into a stored message body.
+ *
+ * 1. Any `<@uuid>` token already in the text is checked against the
+ *    directory: known ids are kept, unknown ones are rendered as plain
+ *    `@unknown`, so a client can never smuggle in a mention of someone
+ *    outside the family.
+ * 2. Every `@handle` naming an active directory entry becomes `<@uuid>`.
+ *    Unknown handles stay as plain text.
+ *
+ * @param text The text as typed (may already contain tokens).
+ * @param directory Everyone who may be mentioned in this family.
+ * @returns The body to store and the distinct mentions it contains, in order of first appearance.
+ */
+export function encodeMentions(
+  text: string,
+  directory: readonly MentionTarget[],
+): { body: string; mentions: Mention[] } {
+  const byHandle = new Map(
+    directory.filter((e) => e.active !== false).map((e) => [e.handle.toLowerCase(), e] as const),
+  );
+  // "?" is not a valid handle start, so an unknown token can never turn into a real mention below.
+  const plain = renderMentions(text, directory, "?");
+  const body = plain.replace(TYPED_MENTION, (whole, prefix: string, handle: string) => {
+    const target = byHandle.get(handle.toLowerCase());
+    return target ? `${prefix}${mentionToken(target.id)}` : whole;
+  });
+  return { body, mentions: extractMentions(body, directory) };
+}
+
+/**
+ * Lists the distinct ids mentioned in a stored body, in order of first appearance.
+ *
+ * @param body A stored message body with `<@uuid>` tokens.
+ */
+export function extractMentionIds(body: string): string[] {
+  const ids: string[] = [];
+  for (const match of body.matchAll(MENTION_TOKEN)) {
+    const id = match[1]!.toLowerCase();
+    if (!ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+/**
+ * Lists the distinct mentions in a stored body that resolve to a directory
+ * entry, with their kind. Tokens for unknown ids are skipped.
+ */
+export function extractMentions(body: string, directory: readonly MentionTarget[]): Mention[] {
+  const byId = new Map(directory.map((e) => [e.id.toLowerCase(), e] as const));
+  const mentions: Mention[] = [];
+  for (const id of extractMentionIds(body)) {
+    const target = byId.get(id);
+    if (target) mentions.push({ kind: target.kind as MentionedKind, id: target.id });
+  }
+  return mentions;
+}
+
+/**
+ * Renders stored tokens back to `@handle` for display or notifications.
+ *
+ * @param body A stored body with `<@uuid>` tokens.
+ * @param directory Entries to resolve ids with.
+ * @param unknownLabel What to show after "@" for ids not in the directory.
+ */
+export function renderMentions(
+  body: string,
+  directory: readonly MentionTarget[],
+  unknownLabel = "unknown",
+): string {
+  const byId = new Map(directory.map((e) => [e.id.toLowerCase(), e] as const));
+  return body.replace(
+    MENTION_TOKEN,
+    (_whole, id: string) => `@${byId.get(id.toLowerCase())?.handle ?? unknownLabel}`,
+  );
+}
+
+/** A piece of a message body: plain text, or a mention to highlight. */
+export type BodySegment =
+  | {
+      /** Plain text. */
+      kind: "text";
+      /** The text. */
+      text: string;
+    }
+  | {
+      /** A mention token. */
+      kind: "mention";
+      /** Mentioned id. */
+      id: string;
+      /** Directory entry for that id, or null if unknown. */
+      target: MentionTarget | null;
+    };
+
+/**
+ * Splits a stored body into text and mention segments, so a UI can style
+ * mentions without parsing tokens itself.
+ */
+export function splitMentions(body: string, directory: readonly MentionTarget[]): BodySegment[] {
+  const byId = new Map(directory.map((e) => [e.id.toLowerCase(), e] as const));
+  const segments: BodySegment[] = [];
+  let last = 0;
+  for (const match of body.matchAll(MENTION_TOKEN)) {
+    const start = match.index;
+    if (start > last) segments.push({ kind: "text", text: body.slice(last, start) });
+    const id = match[1]!.toLowerCase();
+    segments.push({ kind: "mention", id, target: byId.get(id) ?? null });
+    last = start + match[0].length;
+  }
+  if (last < body.length) segments.push({ kind: "text", text: body.slice(last) });
+  return segments;
+}
