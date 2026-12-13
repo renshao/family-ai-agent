@@ -9,6 +9,7 @@ import type { Auth } from "./auth/auth.ts";
 import type { Config } from "./config.ts";
 import type { Database } from "./db/client.ts";
 import type { AppEnv } from "./routes/context.ts";
+import { factRoutes } from "./routes/facts.ts";
 import { inviteRoutes } from "./routes/invites.ts";
 import { meRoutes } from "./routes/me.ts";
 
@@ -28,6 +29,7 @@ export function createApp(deps: { db: Database; auth: Auth; config: Config }) {
 
   app.route("/api/me", meRoutes(deps));
   app.route("/api/invites", inviteRoutes(deps));
+  app.route("/api/facts", factRoutes(deps));
 
   // Unknown API paths get JSON, not the web app's HTML.
   app.notFound((c) => c.json({ error: "not_found" }, 404));

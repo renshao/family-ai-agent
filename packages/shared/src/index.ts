@@ -3,6 +3,7 @@
  * web app share. Import from here, not from individual files.
  */
 export * from "./enums.ts";
+export * from "./facts.ts";
 export * from "./handles.ts";
 export * from "./invites.ts";
 export * from "./policy.ts";
