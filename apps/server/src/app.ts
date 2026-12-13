@@ -12,6 +12,7 @@ import type { AppEnv } from "./routes/context.ts";
 import { factRoutes } from "./routes/facts.ts";
 import { inviteRoutes } from "./routes/invites.ts";
 import { meRoutes } from "./routes/me.ts";
+import { policyRoutes } from "./routes/policies.ts";
 
 /** Builds the Hono app with every route mounted under `/api`. */
 export function createApp(deps: { db: Database; auth: Auth; config: Config }) {
@@ -30,6 +31,7 @@ export function createApp(deps: { db: Database; auth: Auth; config: Config }) {
   app.route("/api/me", meRoutes(deps));
   app.route("/api/invites", inviteRoutes(deps));
   app.route("/api/facts", factRoutes(deps));
+  app.route("/api/policies", policyRoutes(deps));
 
   // Unknown API paths get JSON, not the web app's HTML.
   app.notFound((c) => c.json({ error: "not_found" }, 404));
