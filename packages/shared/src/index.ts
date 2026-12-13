@@ -5,6 +5,7 @@
 export * from "./approvals.ts";
 export * from "./approvals-api.ts";
 export * from "./chat.ts";
+export * from "./dashboard.ts";
 export * from "./enums.ts";
 export * from "./facts.ts";
 export * from "./handles.ts";

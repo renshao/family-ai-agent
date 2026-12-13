@@ -12,3 +12,4 @@ export * from "./chat.ts";
 export * from "./agent.ts";
 export * from "./policy.ts";
 export * from "./plumbing.ts";
+export * from "./digests.ts";

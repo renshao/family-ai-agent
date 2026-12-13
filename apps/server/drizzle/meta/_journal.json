@@ -22,6 +22,13 @@
       "when": 1797160754913,
       "tag": "0002_agent_dm_unique",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797171195418,
+      "tag": "0003_weekly_digests",
+      "breakpoints": true
     }
   ]
 }

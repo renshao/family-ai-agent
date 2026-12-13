@@ -15,6 +15,7 @@ import { createWebPushSend, type PushSend } from "./push/web-push.ts";
 import { accessRoutes } from "./routes/access.ts";
 import { approvalRoutes } from "./routes/approvals.ts";
 import type { AppEnv } from "./routes/context.ts";
+import { dashboardRoutes } from "./routes/dashboard.ts";
 import { chatRoutes } from "./routes/conversations.ts";
 import { factRoutes } from "./routes/facts.ts";
 import { inviteRoutes } from "./routes/invites.ts";
@@ -64,6 +65,7 @@ export function createApp(deps: {
   app.route("/api/policies", policyRoutes(deps));
   app.route("/api/approvals", approvalRoutes({ db: deps.db, auth: deps.auth, chat, pushSend, handlers: approvalHandlers }));
   app.route("/api/access", accessRoutes(deps));
+  app.route("/api/dashboard", dashboardRoutes(deps));
   app.route("/api", chatRoutes({ auth: deps.auth, chat }));
   app.route("/api/push", pushRoutes({ auth: deps.auth, chat }));
 
