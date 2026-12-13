@@ -1,2 +1,15 @@
 # Local planning doc (not tracked)
 PLAN.md
+
+# Dependencies and build output
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+
+# OS / editor noise
+.DS_Store

@@ -1,0 +1,23 @@
+# Local development: only Postgres 18, exposed on localhost:5432.
+# Run the server and web app on the host with `pnpm dev`.
+#   docker compose -f compose.dev.yaml up -d
+
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: family_ai
+      POSTGRES_PASSWORD: family_ai
+      POSTGRES_DB: family_ai
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata-dev:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U family_ai -d family_ai"]
+      interval: 2s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  pgdata-dev:

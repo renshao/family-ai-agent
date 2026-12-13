@@ -87,5 +87,26 @@ These mirror PLAN.md §2 and must never be weakened by a code change:
 
 - TypeScript everywhere, `strict` mode. pnpm workspace: `apps/web`, `apps/server`, `packages/shared`.
 - zod schemas shared via `packages/shared`; validate all input at the server boundary.
-- All primary keys are UUIDv7; every table has `family_id`.
+- All primary keys are UUIDv7 (database default `uuidv7()`); every domain table has `family_id`.
+  Only exception: `auth_verifications.id` is text, because better-auth derives it from the token.
 - Tests with Vitest. New logic in the policy engine, moderation and agent loop needs tests.
+- The server and `packages/shared` run as TypeScript directly under Node's type stripping (no build
+  step). So: import local files with the `.ts` extension, and use only erasable syntax (no `enum`,
+  `namespace` or constructor parameter properties). Model enums as `as const` tuples in `packages/shared`.
+- `users` is also better-auth's user model. Accounts are created only by `redeemInvite()`; never
+  enable a better-auth sign-up path.
+- Schema changes: edit `apps/server/src/db/schema/`, run `db:generate`, and commit the new migration.
+  Never edit a migration that has already been committed.
+
+## Commands
+
+pnpm is not installed globally on this machine (Node 26 has no corepack); run it via `npx -y pnpm@12.29.0`.
+
+```sh
+docker compose -f compose.dev.yaml up -d   # dev Postgres 18 (required by server tests)
+pnpm typecheck                             # all packages
+pnpm test                                  # all packages
+pnpm dev                                   # server :3000 + web :5173 (reads .env)
+pnpm --filter @family-ai/server db:generate
+pnpm --filter @family-ai/server bootstrap -- --family ... --timezone ... --handle ... --name ...
+```

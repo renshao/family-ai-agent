@@ -1,0 +1,28 @@
+# Caddy: automatic HTTPS for $DOMAIN, the API proxied to the server, and the
+# web app served as static files.
+{$DOMAIN} {
+	encode zstd gzip
+
+	header {
+		# HTTPS only, for a year, once a browser has seen the site.
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		# Invite and magic-link URLs carry secrets; never leak them via Referer.
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	# API and auth: everything under /api goes to the Node server.
+	handle /api/* {
+		reverse_proxy server:3000
+	}
+
+	# Web app: static files, with unknown paths (e.g. /invite/...) falling back
+	# to index.html so the client-side screens load.
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}
