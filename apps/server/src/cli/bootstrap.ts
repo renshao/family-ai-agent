@@ -24,7 +24,15 @@ import { inviteUrl } from "../routes/invites.ts";
 /** Lifetime of the bootstrap invite, in hours. */
 const BOOTSTRAP_INVITE_TTL_HOURS = Math.min(48, MAX_INVITE_TTL_HOURS);
 
+/**
+ * Command-line arguments. pnpm 12 passes a `--` separator through to the
+ * script (`pnpm bootstrap -- --family ...`), so a leading one is dropped.
+ */
+const cliArgs = process.argv.slice(2);
+if (cliArgs[0] === "--") cliArgs.shift();
+
 const { values } = parseArgs({
+  args: cliArgs,
   options: {
     family: { type: "string" },
     timezone: { type: "string" },
