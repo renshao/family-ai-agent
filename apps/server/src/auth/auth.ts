@@ -23,6 +23,8 @@ import {
   users,
 } from "../db/schema/index.ts";
 import { isPlaceholderEmail, type Mailer } from "../mail/mailer.ts";
+import type { DeviceAddedNotifier } from "../devices/notify.ts";
+import { deviceLinkPlugin } from "./device-link-plugin.ts";
 import { inviteSignupPlugin } from "./invite-plugin.ts";
 
 /** How long a magic link stays valid, in seconds. */
@@ -47,8 +49,16 @@ const DISABLED_AUTH_PATHS = [
  * @param db Database handle; better-auth reads and writes the auth tables through it.
  * @param config Server configuration (origin, secret, app name).
  * @param mailer Sends magic-link emails.
+ * @param options.onDeviceLinkRedeemed Announces a device signed in with a device
+ *   link (`devices/notify.ts`). Optional so tests that don't use device links
+ *   can leave it out; the server always passes it.
  */
-export function createAuth(db: Database, config: Config, mailer: Mailer) {
+export function createAuth(
+  db: Database,
+  config: Config,
+  mailer: Mailer,
+  options: { onDeviceLinkRedeemed?: DeviceAddedNotifier } = {},
+) {
   const publicUrl = new URL(config.PUBLIC_URL);
 
   return betterAuth({
@@ -147,6 +157,8 @@ export function createAuth(db: Database, config: Config, mailer: Mailer) {
         },
       }),
       inviteSignupPlugin(db),
+      // One-time links that sign an existing member in on another device.
+      deviceLinkPlugin(db, options.onDeviceLinkRedeemed),
     ],
   });
 }

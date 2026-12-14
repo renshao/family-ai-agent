@@ -17,6 +17,7 @@ import { createDatabase } from "./db/client.ts";
 import { runMigrations } from "./db/migrate.ts";
 import { runWeeklyDigests } from "./digests/weekly.ts";
 import { startJobs, type RunningJobs } from "./jobs/queue.ts";
+import { createDeviceAddedNotifier } from "./devices/notify.ts";
 import { createLlmProvider } from "./llm/provider.ts";
 import { createMailer } from "./mail/mailer.ts";
 import { assignMissingPolicies } from "./policy/service.ts";
@@ -37,8 +38,6 @@ await runMigrations(db);
 // members created before the policy engine existed.
 const backfilled = await assignMissingPolicies(db);
 if (backfilled > 0) console.info(`Assigned default policies to ${backfilled} member(s).`);
-
-const auth = createAuth(db, config, createMailer(config));
 
 // One socket registry shared by the chat services (which publish to it) and
 // the WebSocket server (which registers sockets in it). Push uses the real
@@ -85,6 +84,12 @@ const chat = createChatServices({
   onUserMessage: (message, conversation, services) => agent.onUserMessage(message, conversation, services),
 });
 if (!chat.notifier.enabled) console.info("Web push is disabled (no VAPID keys configured).");
+
+// Auth comes after chat: a device signed in with a device link is announced
+// in the member's agent chat, and for teens and kids pushed to the parents.
+const auth = createAuth(db, config, createMailer(config), {
+  onDeviceLinkRedeemed: createDeviceAddedNotifier(chat, createWebPushSend(config)),
+});
 const app = createApp({
   db,
   auth,

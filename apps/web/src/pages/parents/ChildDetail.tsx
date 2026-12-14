@@ -1,16 +1,24 @@
 /**
  * One child in the parents' area (`/parents/children/:id`): usage over 7 or
- * 30 days, what their oversight setting lets parents read, and the
- * conversations that setting allows opening.
+ * 30 days, what their oversight setting lets parents read, the
+ * conversations that setting allows opening, and their sign-in links for
+ * other devices.
  */
-import type { ChildConversationsResponse, ParentVisibility, UsageResponse } from "@family-ai/shared";
+import type {
+  ChildConversationsResponse,
+  DeviceLinkHistoryResponse,
+  DeviceLinkState,
+  ParentVisibility,
+  UsageResponse,
+} from "@family-ai/shared";
 import { MessageCircle, ShieldAlert, Users } from "lucide-react";
 import { useState } from "react";
 import { Link, useParams } from "react-router";
+import { DeviceLinkMaker } from "../../components/DeviceLinkMaker.tsx";
 import { Screen } from "../../components/Screen.tsx";
 import { Card, LoadState, Pill } from "../../components/parents/common.tsx";
 import { StatTile, UsageBars } from "../../components/parents/UsageBars.tsx";
-import { useAgent, useDirectoryIndex } from "../../lib/chat-context.tsx";
+import { useAgent, useChat, useDirectoryIndex } from "../../lib/chat-context.tsx";
 import { formatCost, formatDateTime } from "../../lib/format.ts";
 import { useApi } from "../../lib/use-api.ts";
 import { cn } from "../../lib/utils.ts";
@@ -104,7 +112,59 @@ export function ChildDetailPage() {
             ))}
           </ul>
         </Card>
+        <DevicesCard childId={id} name={name} />
       </div>
     </Screen>
+  );
+}
+
+/** Words for each device link state. */
+const DEVICE_LINK_STATE_LABELS: Record<DeviceLinkState, string> = {
+  open: "Not used yet",
+  used: "Used",
+  expired: "Expired unused",
+  replaced: "Replaced by a newer link",
+};
+
+/**
+ * The child's sign-in links for other devices: every parent sees when one was
+ * made and used (the same events that push a "new device" alert). Admins can
+ * also make one here, e.g. for a child who lost their phone and can't sign in
+ * anywhere.
+ */
+function DevicesCard(props: { childId: string; name: string }) {
+  const me = useChat((s) => s.me);
+  const history = useApi<DeviceLinkHistoryResponse>(`/api/device-links/members/${props.childId}`);
+  const links = history.data?.links ?? [];
+
+  return (
+    <Card title="Devices">
+      <p className="text-sm text-neutral-600">
+        Sign-in links for {props.name}'s other devices. You get an alert whenever one is used.
+      </p>
+      <LoadState loading={!history.data} error={history.error} onRetry={history.reload} />
+      {history.data && links.length === 0 && <p className="text-sm text-neutral-600">No sign-in links yet.</p>}
+      {links.length > 0 && (
+        <ul className="flex flex-col gap-2 text-sm">
+          {links.map((link) => (
+            <li key={link.id} className="flex items-center justify-between gap-2">
+              <span>
+                {formatDateTime(link.createdAt)} · made by {link.madeBySelf ? props.name : (link.madeBy ?? "a parent")}
+                {link.usedAt ? ` · used ${formatDateTime(link.usedAt)}` : ""}
+              </span>
+              <Pill tone={link.state === "used" ? "amber" : "neutral"}>{DEVICE_LINK_STATE_LABELS[link.state]}</Pill>
+            </li>
+          ))}
+        </ul>
+      )}
+      {me.isAdmin && (
+        <DeviceLinkMaker
+          endpoint={`/api/device-links/members/${props.childId}`}
+          buttonLabel={`Make a sign-in link for ${props.name}`}
+          forWhom={props.name}
+          onMade={history.reload}
+        />
+      )}
+    </Card>
   );
 }

@@ -12,6 +12,7 @@ import { startServiceWorker } from "./lib/pwa.ts";
 import { ConversationListPage } from "./pages/ConversationList.tsx";
 import { ConversationViewPage } from "./pages/ConversationView.tsx";
 import { GroupInfoPage } from "./pages/GroupInfo.tsx";
+import { DeviceLinkPage } from "./pages/DeviceLink.tsx";
 import { InvitePage } from "./pages/Invite.tsx";
 import { MePage } from "./pages/Me.tsx";
 import { NewGroupPage } from "./pages/NewGroup.tsx";
@@ -37,6 +38,7 @@ export function App() {
       <Routes>
         <Route path="/signin" element={<SignInPage />} />
         <Route path="/invite/:token" element={<InviteRoute />} />
+        <Route path="/device/:token" element={<DeviceLinkRoute />} />
         <Route path="*" element={<SignedIn />} />
       </Routes>
     </BrowserRouter>
@@ -56,6 +58,12 @@ function ServiceWorker() {
 function InviteRoute() {
   const { token = "" } = useParams();
   return <InvitePage token={token} />;
+}
+
+/** `/device/:token`: a one-time sign-in link for another device. Works signed in or out. */
+function DeviceLinkRoute() {
+  const { token = "" } = useParams();
+  return <DeviceLinkPage token={token} />;
 }
 
 /** Loads the signed-in member (or goes to sign-in), then shows the chat screens. */

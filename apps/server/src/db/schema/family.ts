@@ -167,6 +167,61 @@ export const invites = pgTable(
   ],
 );
 
+/**
+ * A one-time link that signs an existing member in on another device, so that
+ * device can save its own passkey (PLAN.md §9.1). A member makes one for
+ * themselves ("add another device"), or an admin parent makes one for a teen
+ * or kid who has lost access. Unlike an invite it never creates an account.
+ *
+ * Rows are kept after use: they are the record parents see of when a child's
+ * account gained a device, and by whom.
+ */
+export const deviceLinks = pgTable(
+  "device_links",
+  {
+    /** UUIDv7 primary key. */
+    id: primaryId(),
+
+    /** Family of the member the link signs in as. Every query scopes by it. */
+    familyId: uuid("family_id")
+      .notNull()
+      .references(() => families.id, { onDelete: "cascade" }),
+
+    /** The member whose account the link signs in to. */
+    userId: uuid("user_id")
+      .notNull()
+      .references((): AnyPgColumn => users.id, { onDelete: "cascade" }),
+
+    /**
+     * Who made the link: the member themselves, or an admin parent making a
+     * recovery link for a teen or kid. Null if that person was later deleted.
+     */
+    createdBy: uuid("created_by").references((): AnyPgColumn => users.id, { onDelete: "set null" }),
+
+    /**
+     * SHA-256 of the secret token in the link (hex). The token itself is never
+     * stored, so a database leak cannot be used to sign in.
+     */
+    tokenHash: text("token_hash").notNull().unique(),
+
+    /** After this time the link no longer works (minutes after creation, see `devices/links.ts`). */
+    expiresAt: timestamptz("expires_at").notNull(),
+
+    /** When the link was used to sign a device in. Non-null means used; a link works only once. */
+    usedAt: timestamptz("used_at"),
+
+    /**
+     * When the link was cancelled without being used, because the member made
+     * a newer one (only the newest link works). Null while still usable or once used.
+     */
+    revokedAt: timestamptz("revoked_at"),
+
+    /** When the link was made. */
+    createdAt: createdAt(),
+  },
+  (t) => [index("device_links_user_idx").on(t.familyId, t.userId)],
+);
+
 /** The family's AI agent. The MVP has one per family. */
 export const agents = pgTable(
   "agents",

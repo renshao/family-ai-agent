@@ -21,6 +21,7 @@ import { dashboardRoutes } from "./routes/dashboard.ts";
 import { chatRoutes } from "./routes/conversations.ts";
 import { factRoutes } from "./routes/facts.ts";
 import { integrationRoutes } from "./routes/integrations.ts";
+import { deviceLinkRoutes } from "./routes/device-links.ts";
 import { inviteRoutes } from "./routes/invites.ts";
 import { meRoutes } from "./routes/me.ts";
 import { policyRoutes } from "./routes/policies.ts";
@@ -69,6 +70,7 @@ export function createApp(deps: {
 
   app.route("/api/me", meRoutes(deps));
   app.route("/api/invites", inviteRoutes(deps));
+  app.route("/api/device-links", deviceLinkRoutes(deps));
   app.route("/api/facts", factRoutes(deps));
   app.route("/api/policies", policyRoutes(deps));
   app.route("/api/approvals", approvalRoutes({ db: deps.db, auth: deps.auth, chat, pushSend, handlers: approvalHandlers }));

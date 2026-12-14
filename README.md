@@ -6,7 +6,7 @@ A self-hostable chat app where a family and an AI agent share conversations, wit
 
 ## What works today
 
-- **Accounts:** invite-only; a parent invites each member with a role, handle and display name. Passkeys for everyone, magic links for parents.
+- **Accounts:** invite-only; a parent invites each member with a role, handle and display name. Passkeys for everyone, magic links for parents. A one-time link (or QR code) adds another device; admins can make one for a teen or kid who lost access, and parents are alerted whenever a child's account gains a device.
 - **Chat:** group conversations and a private agent chat per person, @mentions, realtime updates over WebSocket, and web push. Installable on iPhone (Share → Add to Home Screen).
 - **The agent:** replies in its private chats and when @mentioned in groups. Every turn runs time gate → input moderation → context under the visibility rule → model and tools → output moderation → post, and is logged with its cost.
 - **Policy engine:** a policy per member with role defaults. In shared conversations the strictest rules apply. Hard floors are enforced in code. Quiet hours, daily limits and grants (extra time approved by parents).

@@ -1,6 +1,6 @@
 /**
  * "Me" / settings screen: who you are, notifications on this device, adding
- * a passkey, inviting family members (admins), and signing out. Teens and
+ * another device (a one-time sign-in link) or a passkey, inviting family members (admins), and signing out. Teens and
  * kids also see what their parents can see, their limits, and ways to ask
  * for more time or a new handle; parents get a link to the parents' area.
  */
@@ -8,6 +8,7 @@ import { ROLES, isMinorRole, type CreateInviteResponse, type Role } from "@famil
 import { ShieldCheck } from "lucide-react";
 import { Link } from "react-router";
 import { useEffect, useState, type FormEvent } from "react";
+import { DeviceLinkMaker } from "../components/DeviceLinkMaker.tsx";
 import { MyOversight } from "../components/MyOversight.tsx";
 import { Screen } from "../components/Screen.tsx";
 import { Avatar } from "../components/ui/avatar.tsx";
@@ -52,6 +53,7 @@ export function MePage() {
         )}
         <Notifications />
         {me.isAdmin && <InviteForm />}
+        <AddDevice minor={isMinorRole(me.role)} />
         <AddPasskey />
         <Button variant="outline" onClick={signOut}>
           Sign out
@@ -170,6 +172,25 @@ function InviteForm() {
         </div>
       )}
     </form>
+  );
+}
+
+/**
+ * "Add another device": a one-time link (and QR code) that signs another
+ * device in as you, so it can save its own passkey. For teens and kids the
+ * parents are told when it's used, and the screen says so up front.
+ */
+function AddDevice(props: { minor: boolean }) {
+  return (
+    <section className="flex flex-col gap-2 rounded-2xl border border-neutral-200 p-4">
+      <h2 className="font-semibold">Add another device</h2>
+      <p className="text-sm text-neutral-600">
+        Use Family AI on your phone or another computer too. Make a link here, open it there, and save a passkey on
+        that device.
+        {props.minor ? " Your parents get a notice when a new device is added." : ""}
+      </p>
+      <DeviceLinkMaker endpoint="/api/device-links" buttonLabel="Make a sign-in link" forWhom="you" />
+    </section>
   );
 }
 
