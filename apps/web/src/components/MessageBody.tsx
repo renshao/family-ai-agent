@@ -20,7 +20,11 @@ export function MessageBody(props: {
 }) {
   const segments = splitMentions(props.body, props.directory);
   return (
-    <span className="break-words whitespace-pre-wrap">
+    // `wrap-anywhere` (overflow-wrap: anywhere), not `break-words`: only
+    // `anywhere` lets long URLs and words shrink the bubble's min-content
+    // width, so a fit-content bubble stays inside the screen instead of
+    // growing to the longest unbroken string and scrolling sideways.
+    <span className="wrap-anywhere whitespace-pre-wrap">
       {segments.map((segment, i) => {
         if (segment.kind === "mention") {
           const isMe = segment.id === props.meId;

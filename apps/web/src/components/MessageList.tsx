@@ -118,7 +118,8 @@ export function MessageList(props: MessageListProps) {
       {props.outbox.map((outgoing) => (
         <div key={outgoing.tempId} className="mt-1 flex flex-col items-end">
           <div className={cn("max-w-[80%] rounded-2xl rounded-br-md px-3.5 py-2 text-white", outgoing.failed ? "bg-red-500" : "bg-indigo-400")}>
-            <span className="break-words whitespace-pre-wrap">{outgoing.body}</span>
+            {/* `wrap-anywhere` for the same reason as in MessageBody: long strings must not widen the bubble. */}
+            <span className="wrap-anywhere whitespace-pre-wrap">{outgoing.body}</span>
           </div>
           {outgoing.failed ? (
             <div className="mt-1 flex items-center gap-1 text-sm text-red-600">
@@ -255,7 +256,9 @@ function MessageRow(props: {
       {showAvatar && (
         <div className="w-7 shrink-0">{props.showHeader && <Avatar entry={props.sender} size="sm" />}</div>
       )}
-      <div className={cn("flex max-w-[80%] flex-col", mine ? "items-end" : "items-start")}>
+      {/* min-w-0 lets this column shrink below its content's width; the
+          bubble's max-w-full then keeps it inside the 80% column. */}
+      <div className={cn("flex min-w-0 max-w-[80%] flex-col", mine ? "items-end" : "items-start")}>
         {showName && (
           <span className={cn("mb-0.5 px-1 text-xs font-medium", isAgent ? "text-violet-700" : "text-neutral-500")}>
             {props.sender?.displayName ?? "Someone"}
@@ -282,7 +285,7 @@ function MessageRow(props: {
               }
             : {})}
           className={cn(
-            "rounded-2xl px-3.5 py-2 text-left text-base select-text",
+            "max-w-full rounded-2xl px-3.5 py-2 text-left text-base select-text",
             hasActions(message) && "cursor-pointer",
             mine && "rounded-br-md bg-indigo-600 text-white",
             !mine && isAgent && "rounded-bl-md border border-violet-200 bg-violet-50 text-neutral-900",
