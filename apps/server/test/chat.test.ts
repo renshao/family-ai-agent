@@ -379,8 +379,8 @@ describe("agent-loop seams and realtime", () => {
       const page = await call<MessagePage>(mia.cookie, `/api/conversations/${group.id}/messages`);
       expect(page.body.messages.at(-1)).toMatchObject({ id: pending.id, body: null });
 
-      await chat.realtime.publishToConversation(group.id, { type: "agent.typing", conversationId: group.id, typing: true });
-      expect(miaSocket.events.at(-1)).toEqual({ type: "agent.typing", conversationId: group.id, typing: true });
+      await chat.realtime.publishToConversation(group.id, { type: "agent.typing", conversationId: group.id, parentMessageId: null, typing: true });
+      expect(miaSocket.events.at(-1)).toEqual({ type: "agent.typing", conversationId: group.id, parentMessageId: null, typing: true });
 
       await updateMessage(chat, { familyId: family.id, messageId: pending.id, status: "visible", body: "Hi @mia!" });
       const updated = miaSocket.events.find((e) => e.type === "message.updated");

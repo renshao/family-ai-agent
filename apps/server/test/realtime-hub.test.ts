@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { RealtimeHub, type RealtimeSocket } from "../src/realtime/hub.ts";
 
 const CONVERSATION = "0190a000-0000-7000-8000-00000000c001";
-const EVENT: RealtimeEvent = { type: "agent.typing", conversationId: CONVERSATION, typing: true };
+const EVENT: RealtimeEvent = { type: "agent.typing", conversationId: CONVERSATION, parentMessageId: null, typing: true };
 
 /** A fake socket recording what happens to it. */
 function fakeSocket(readyState = 1) {

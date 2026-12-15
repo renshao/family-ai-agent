@@ -3,7 +3,8 @@
  * posting replies, the one-level rule and other root checks, family and
  * membership isolation, the replies page, thread summaries (visible replies
  * only), the main timeline / preview / unread staying top-level, read
- * markers, realtime events, and that replies don't trigger the agent yet.
+ * markers, realtime events, and that replies trigger the agent like
+ * top-level messages.
  */
 import type {
   ChatMessage,
@@ -312,19 +313,22 @@ describe("realtime", () => {
 });
 
 describe("the agent", () => {
-  it("isn't triggered by thread replies yet, even in an agent DM or with a mention", async () => {
+  it("triggers the agent from thread replies by the same rules as top-level messages", async () => {
     const { mom, conversationId, root } = await setup();
     hookCalls.length = 0;
     await post(mom.cookie, conversationId, "@sage any ideas?", root.id);
-    // The hook still runs (it's the agent loop's entry point); the trigger rule says no.
+    // The hook is the agent loop's entry point; the trigger rule decides.
     await new Promise((resolve) => setTimeout(resolve, 0));
     const reply = hookCalls.at(-1)!;
     expect(reply.parentMessageId).toBe(root.id);
     const group = { kind: "group", agentMode: "mention", archivedAt: null } as ConversationRow;
+    const always = { kind: "group", agentMode: "always", archivedAt: null } as ConversationRow;
     const dm = { kind: "agent_dm", agentMode: "always", archivedAt: null } as ConversationRow;
-    expect(shouldTriggerTurn(reply, group)).toBe(false);
-    expect(shouldTriggerTurn(reply, dm)).toBe(false);
-    // The same message at top level would trigger.
-    expect(shouldTriggerTurn({ ...reply, parentMessageId: null }, group)).toBe(true);
+    expect(shouldTriggerTurn(reply, group)).toBe(true);
+    expect(shouldTriggerTurn(reply, dm)).toBe(true);
+    // Without a mention, a reply in a mention-only group doesn't trigger; in an `always` group it does.
+    const plain = { ...reply, mentions: [] };
+    expect(shouldTriggerTurn(plain, group)).toBe(false);
+    expect(shouldTriggerTurn(plain, always)).toBe(true);
   });
 });

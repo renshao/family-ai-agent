@@ -117,15 +117,12 @@ export type AgentRunner = {
 /**
  * Whether a member's message should start an agent turn:
  * any visible message in an agent DM, any in a group set to `always`, or a
- * group message that @mentions the agent.
- *
- * Thread replies never trigger a turn yet. The agent can't reply inside a
- * thread or build a thread's context until that is built (PLAN.md §11, build
- * step 5); until then it would answer in the main timeline out of context.
+ * group message that @mentions the agent. Thread replies follow the same
+ * rules as top-level messages (PLAN.md §11); the turn then answers inside
+ * the thread.
  */
 export function shouldTriggerTurn(message: StoredMessage, conversation: ConversationRow): boolean {
   if (message.senderKind !== "user" || message.status !== "visible" || !message.senderUserId) return false;
-  if (message.parentMessageId) return false;
   if (conversation.archivedAt) return false;
   if (conversation.kind === "agent_dm") return true;
   if (conversation.agentMode === "always") return true;
@@ -205,6 +202,13 @@ export async function runTurn(
   const totals: TurnTotals = { inputTokens: 0, outputTokens: 0, costMicros: 0, reachedModel: false };
   let localDate: string | null = null;
   let pendingReplyId: string | null = null;
+  // The thread this turn answers in: the trigger's root, or null for a
+  // top-level trigger. Threads are one level deep, so a reply's parent is
+  // always a root and the agent's posts can go under it directly.
+  const threadRootId = message.parentMessageId;
+  // Every post of the turn (the reply, time-gate and limit notices, input
+  // blocks and distress replies, error notices) goes through here, so each
+  // lands where the member asked: in the thread, or in the main timeline.
   const post = (body: string, senderKind: "agent" | "system", status: "visible" | "pending" = "visible") =>
     postMessage(chat, {
       familyId: setup.familyId,
@@ -213,6 +217,7 @@ export async function runTurn(
       turnId: setup.turnId,
       body,
       status,
+      parentMessageId: threadRootId,
     });
 
   try {
@@ -253,6 +258,7 @@ export async function runTurn(
     await chat.realtime.publishToConversation(conversation.id, {
       type: "agent.typing",
       conversationId: conversation.id,
+      parentMessageId: threadRootId,
       typing: true,
     });
 
@@ -281,6 +287,7 @@ export async function runTurn(
       memberIds: setup.policy.memberIds,
       upToMessageId: message.id,
       prefixSenders: conversation.kind === "group",
+      threadRootId,
     });
     // Tools offered this turn: only those the merged policy permits (each
     // re-checks its hard floor) and the family has set up. An unpermitted
@@ -296,6 +303,7 @@ export async function runTurn(
       familyName: setup.familyName,
       members: setup.members,
       conversationKind: conversation.kind,
+      inThread: threadRootId !== null,
       policy: setup.policy,
       facts: context.facts,
       summary: context.summary,
@@ -358,10 +366,13 @@ export async function runTurn(
     await updateMessage(chat, { familyId: setup.familyId, messageId: pending.id, status: "visible", body: reply });
     pendingReplyId = null;
 
-    // ── Step 8: keep long conversations summarized (best effort).
-    deps.jobs
-      ?.requestSummary({ familyId: setup.familyId, conversationId: conversation.id })
-      .catch((error: unknown) => console.error("[agent] could not request a summary", error));
+    // ── Step 8: keep long conversations summarized (best effort). Summaries
+    // cover the main timeline only, which a thread turn doesn't add to.
+    if (!threadRootId) {
+      deps.jobs
+        ?.requestSummary({ familyId: setup.familyId, conversationId: conversation.id })
+        .catch((error: unknown) => console.error("[agent] could not request a summary", error));
+    }
     return await finishTurn(deps.db, setup, "completed", totals, localDate);
   } catch (error) {
     // Anything unexpected: never reveal a reply that didn't finish both
@@ -378,7 +389,12 @@ export async function runTurn(
     return await finishTurn(deps.db, setup, "error", totals, localDate);
   } finally {
     await chat.realtime
-      .publishToConversation(conversation.id, { type: "agent.typing", conversationId: conversation.id, typing: false })
+      .publishToConversation(conversation.id, {
+        type: "agent.typing",
+        conversationId: conversation.id,
+        parentMessageId: threadRootId,
+        typing: false,
+      })
       .catch(() => undefined);
   }
 }

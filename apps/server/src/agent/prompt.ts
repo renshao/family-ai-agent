@@ -37,6 +37,12 @@ export type PromptInput = {
   members: PromptMember[];
   /** Whether this is a private chat with one member or a group. */
   conversationKind: "group" | "agent_dm";
+  /**
+   * True when the agent is answering inside a reply thread (PLAN.md §11).
+   * The context then holds the chat up to the thread's first message,
+   * followed by the thread's replies. Omitted: a main-timeline turn.
+   */
+  inThread?: boolean;
   /** The merged policy for this turn, already clamped to the hard floors. */
   policy: EffectivePolicy;
   /** Family facts that passed the visibility rule for everyone present. */
@@ -53,6 +59,15 @@ export type PromptInput = {
    */
   toolHints?: readonly string[];
 };
+
+/**
+ * Told to the model on a thread turn (PLAN.md §11: one line, so the safety
+ * suite must pass after any change to it). It explains the shape of the
+ * context, so the model answers the thread's topic and not the latest
+ * main-timeline message before it.
+ */
+export const THREAD_LINE =
+  "You are replying inside a thread: the chat is shown up to the message that started the thread, then only that thread's replies. Answer the latest reply, staying on the thread's topic.";
 
 /** Plain-language meaning of each content category, for the model. */
 const CATEGORY_DESCRIPTIONS: Record<ContentCategory, string> = {
@@ -116,6 +131,7 @@ export function buildSystemPrompt(input: PromptInput): string {
       input.conversationKind === "agent_dm"
         ? "This is a private chat with one family member."
         : "This is a group chat; messages from family members are prefixed with their name and @handle. Address people by name when it helps.",
+      ...(input.inThread ? [THREAD_LINE] : []),
       `People in this conversation: ${input.members.map((m) => `${m.displayName} (@${m.handle}, ${m.role})`).join(", ")}.`,
       `Current local time: ${formatLocalTime(input.now, input.timezone)} (${input.timezone}).`,
     ].join("\n"),

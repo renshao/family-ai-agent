@@ -3,7 +3,7 @@
  * (src/jobs/queue.ts).
  */
 import { randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CONTEXT_MESSAGE_LIMIT } from "../src/agent/context.ts";
 import { SUMMARY_TRIGGER_COUNT, summarizeConversation } from "../src/agent/summarize.ts";
@@ -42,7 +42,7 @@ async function conversationWith(count: number) {
       audience: [mom.id],
     });
   }
-  return { family, conversation };
+  return { family, conversation, mom };
 }
 
 describe("summarizeConversation", () => {
@@ -70,6 +70,50 @@ describe("summarizeConversation", () => {
     // Running again right away finds no new backlog.
     const again = await summarizeConversation(testDb.db, llm, { familyId: family.id, conversationId: conversation.id });
     expect(again.status).toBe("not_needed");
+  });
+
+  it("ignores thread replies: summaries cover the main timeline only (PLAN.md §11)", async () => {
+    // One short of the trigger count in the main timeline, plus many replies.
+    const { family, conversation, mom } = await conversationWith(SUMMARY_TRIGGER_COUNT - 1);
+    const [root] = await testDb.db
+      .select({ id: messages.id })
+      .from(messages)
+      .where(eq(messages.conversationId, conversation.id))
+      .orderBy(asc(messages.id))
+      .limit(1);
+    for (let i = 0; i < SUMMARY_TRIGGER_COUNT; i++) {
+      await testDb.db.insert(messages).values({
+        familyId: family.id,
+        conversationId: conversation.id,
+        senderKind: "user",
+        senderUserId: mom.id,
+        body: `zzthreadreply ${i}`,
+        audience: [mom.id],
+        parentMessageId: root!.id,
+      });
+    }
+    const llm = fakeLlm(() => "unused");
+    const outcome = await summarizeConversation(testDb.db, llm, { familyId: family.id, conversationId: conversation.id });
+    expect(outcome).toEqual({ status: "not_needed", pending: SUMMARY_TRIGGER_COUNT - 1 });
+
+    // Once the main timeline is long enough, the transcript still has no replies.
+    let transcript = "";
+    await testDb.db.insert(messages).values({
+      familyId: family.id,
+      conversationId: conversation.id,
+      senderKind: "user",
+      senderUserId: mom.id,
+      body: "one more",
+      audience: [mom.id],
+    });
+    const recording = fakeLlm((_model, prompt) => {
+      transcript = prompt;
+      return "Summary.";
+    });
+    const summarized = await summarizeConversation(testDb.db, recording, { familyId: family.id, conversationId: conversation.id });
+    expect(summarized).toMatchObject({ status: "summarized", covered: SUMMARY_TRIGGER_COUNT - CONTEXT_MESSAGE_LIMIT });
+    expect(transcript).toContain("message 0");
+    expect(transcript).not.toContain("zzthreadreply");
   });
 
   it("throws on an empty model reply so the job is retried", async () => {

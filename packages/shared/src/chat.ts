@@ -467,6 +467,11 @@ export const RealtimeEvent = z.discriminatedUnion("type", [
     type: z.literal("agent.typing"),
     /** Conversation the agent is replying in. */
     conversationId: Id,
+    /**
+     * Root of the reply thread the agent is answering in, or null when it
+     * answers in the main timeline (PLAN.md §11: it replies where it was asked).
+     */
+    parentMessageId: Id.nullable(),
     /** True while the agent is working; false when it finishes or gives up. */
     typing: z.boolean(),
   }),

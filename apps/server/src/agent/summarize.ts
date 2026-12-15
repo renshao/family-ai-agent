@@ -9,10 +9,14 @@
  *
  * Summaries are internal: only the agent reads them, and
  * `buildTurnContext` applies the visibility rule before using one.
+ *
+ * Summaries cover the main timeline only (PLAN.md §11). Thread replies are
+ * read in their own thread's context, so folding them in here would both
+ * mix topics and let a thread's content reach main-timeline turns.
  */
 import { DEFAULT_MODELS } from "@family-ai/shared";
 import { generateText } from "ai";
-import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import type { Database } from "../db/client.ts";
 import { conversationSummaries, messages, users } from "../db/schema/index.ts";
 import { costMicrosFromMetadata, type LlmProvider } from "../llm/provider.ts";
@@ -73,7 +77,7 @@ export async function summarizeConversation(
     .orderBy(desc(conversationSummaries.upToMessageId))
     .limit(1);
 
-  // 2. Load the visible messages after it, oldest first.
+  // 2. Load the visible top-level messages after it, oldest first.
   const rows = await db
     .select({
       id: messages.id,
@@ -89,6 +93,8 @@ export async function summarizeConversation(
         eq(messages.conversationId, input.conversationId),
         eq(messages.status, "visible"),
         inArray(messages.senderKind, ["user", "agent"]),
+        // Main timeline only: replies stay in their threads.
+        isNull(messages.parentMessageId),
         previous ? gt(messages.id, previous.upToMessageId) : sql`true`,
       ),
     )

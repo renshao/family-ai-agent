@@ -1,13 +1,14 @@
 /**
  * Agent context (src/agent/context.ts) and system prompt (src/agent/prompt.ts):
- * the visibility rule for messages, summaries and facts, and the prompt's
+ * the visibility rule for messages, summaries and facts, which messages a
+ * main-timeline or thread turn reads (PLAN.md §11), and the prompt's
  * ordering and policy-driven instructions.
  */
 import { randomUUID } from "node:crypto";
 import { defaultPolicyConfig, type EffectivePolicy, type Role } from "@family-ai/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buildTurnContext, renderMentions } from "../src/agent/context.ts";
-import { buildSystemPrompt } from "../src/agent/prompt.ts";
+import { buildTurnContext, CONTEXT_MESSAGE_LIMIT, renderMentions } from "../src/agent/context.ts";
+import { buildSystemPrompt, THREAD_LINE } from "../src/agent/prompt.ts";
 import {
   conversationSummaries,
   conversations,
@@ -47,8 +48,12 @@ async function setup() {
     .returning();
   if (!conversation) throw new Error("no conversation");
 
-  /** Posts a message with an explicit audience and status. */
-  async function post(body: string, audience: string[], opts: { sender?: string; status?: "visible" | "blocked" | "pending" | "deleted"; agent?: boolean } = {}) {
+  /** Posts a message with an explicit audience and status; `parent` makes it a reply in that root's thread. */
+  async function post(
+    body: string,
+    audience: string[],
+    opts: { sender?: string; status?: "visible" | "blocked" | "pending" | "deleted"; agent?: boolean; parent?: string } = {},
+  ) {
     const [row] = await testDb.db
       .insert(messages)
       .values({
@@ -59,6 +64,7 @@ async function setup() {
         body,
         audience,
         status: opts.status ?? "visible",
+        parentMessageId: opts.parent ?? null,
       })
       .returning();
     if (!row) throw new Error("no message");
@@ -194,6 +200,163 @@ describe("buildTurnContext", () => {
   });
 });
 
+describe("buildTurnContext with reply threads", () => {
+  it("leaves thread replies out of a main-timeline turn", async () => {
+    const { family, mom, conversation, post } = await setup();
+    const root = await post("pizza tonight?", [mom.id]);
+    await post("in the thread", [mom.id], { parent: root.id });
+    const trigger = await post("@sage what's the weather?", [mom.id]);
+
+    const context = await buildTurnContext(testDb.db, {
+      familyId: family.id,
+      conversationId: conversation.id,
+      memberIds: [mom.id],
+      upToMessageId: trigger.id,
+      prefixSenders: false,
+    });
+    expect(context.messages.map((m) => m.content)).toEqual(["pizza tonight?", "@sage what's the weather?"]);
+  });
+
+  it("reads the timeline up to the root, then the root and its replies up to the trigger", async () => {
+    const { family, mom, conversation, post } = await setup();
+    await post("before the root", [mom.id]);
+    const root = await post("pizza tonight?", [mom.id]);
+    await post("other thread root", [mom.id]);
+    await post("first reply", [mom.id], { parent: root.id });
+    await post("after the root, main timeline", [mom.id]);
+    const trigger = await post("@sage which pizza?", [mom.id], { parent: root.id });
+    await post("reply after the trigger", [mom.id], { parent: root.id });
+
+    const context = await buildTurnContext(testDb.db, {
+      familyId: family.id,
+      conversationId: conversation.id,
+      memberIds: [mom.id],
+      upToMessageId: trigger.id,
+      prefixSenders: false,
+      threadRootId: root.id,
+    });
+    // Main-timeline messages posted after the root are other topics: left out.
+    expect(context.messages.map((m) => m.content)).toEqual([
+      "before the root",
+      "pizza tonight?",
+      "first reply",
+      "@sage which pizza?",
+    ]);
+  });
+
+  it("leaves another thread's replies out of a thread turn", async () => {
+    const { family, mom, conversation, post } = await setup();
+    const other = await post("other root", [mom.id]);
+    await post("reply in the other thread", [mom.id], { parent: other.id });
+    const root = await post("our root", [mom.id]);
+    const trigger = await post("@sage hi", [mom.id], { parent: root.id });
+
+    const context = await buildTurnContext(testDb.db, {
+      familyId: family.id,
+      conversationId: conversation.id,
+      memberIds: [mom.id],
+      upToMessageId: trigger.id,
+      prefixSenders: false,
+      threadRootId: root.id,
+    });
+    expect(context.messages.map((m) => m.content)).toEqual(["other root", "our root", "@sage hi"]);
+  });
+
+  it("gives a newcomer's thread turn the replies they saw, but not the root from before they joined", async () => {
+    const { family, mom, dad, kid, conversation, post } = await setup();
+    // The group was mom and dad; the kid joined after the root and its first reply.
+    await post("parents only, top level", [mom.id, dad.id]);
+    const root = await post("surprise party plan", [mom.id, dad.id]);
+    await post("parents-only reply", [mom.id, dad.id], { parent: root.id, sender: dad.id });
+    await post("reply after the kid joined", [mom.id, dad.id, kid.id], { parent: root.id });
+    const trigger = await post("@sage what's this about?", [mom.id, dad.id, kid.id], { parent: root.id, sender: kid.id });
+
+    const context = await buildTurnContext(testDb.db, {
+      familyId: family.id,
+      conversationId: conversation.id,
+      memberIds: [mom.id, dad.id, kid.id],
+      upToMessageId: trigger.id,
+      prefixSenders: true,
+      threadRootId: root.id,
+    });
+    expect(context.messages.map((m) => m.content)).toEqual([
+      "[MOM (@mom)]: reply after the kid joined",
+      "[KID (@kid)]: @sage what's this about?",
+    ]);
+  });
+
+  it("leaves out a root that is no longer visible but keeps its replies", async () => {
+    const { family, mom, conversation, post } = await setup();
+    const root = await post("hidden root", [mom.id], { status: "deleted" });
+    const trigger = await post("@sage still here?", [mom.id], { parent: root.id });
+    const context = await buildTurnContext(testDb.db, {
+      familyId: family.id,
+      conversationId: conversation.id,
+      memberIds: [mom.id],
+      upToMessageId: trigger.id,
+      prefixSenders: false,
+      threadRootId: root.id,
+    });
+    expect(context.messages.map((m) => m.content)).toEqual(["@sage still here?"]);
+  });
+
+  it("only uses a summary that ends at or before the root", async () => {
+    const { family, mom, conversation, post } = await setup();
+    const early = await post("early", [mom.id]);
+    const root = await post("root", [mom.id]);
+    const later = await post("later, main timeline", [mom.id]);
+    await testDb.db.insert(conversationSummaries).values([
+      { familyId: family.id, conversationId: conversation.id, upToMessageId: early.id, summary: "Up to early." },
+      { familyId: family.id, conversationId: conversation.id, upToMessageId: later.id, summary: "Up to later." },
+    ]);
+    const trigger = await post("@sage hi", [mom.id], { parent: root.id });
+
+    const thread = await buildTurnContext(testDb.db, {
+      familyId: family.id,
+      conversationId: conversation.id,
+      memberIds: [mom.id],
+      upToMessageId: trigger.id,
+      prefixSenders: false,
+      threadRootId: root.id,
+    });
+    expect(thread.summary).toBe("Up to early.");
+    expect(thread.messages.map((m) => m.content)).toEqual(["root", "@sage hi"]);
+
+    // A main-timeline turn at the same moment uses the newer summary.
+    const timeline = await buildTurnContext(testDb.db, {
+      familyId: family.id,
+      conversationId: conversation.id,
+      memberIds: [mom.id],
+      upToMessageId: trigger.id,
+      prefixSenders: false,
+    });
+    expect(timeline.summary).toBe("Up to later.");
+  });
+
+  it("keeps the root and the newest replies when a thread is longer than the limit", async () => {
+    const { family, mom, conversation, post } = await setup();
+    await post("before the root", [mom.id]);
+    const root = await post("root", [mom.id]);
+    let trigger = root;
+    for (let i = 0; i < CONTEXT_MESSAGE_LIMIT + 5; i++) {
+      trigger = await post(`reply ${i}`, [mom.id], { parent: root.id });
+    }
+    const context = await buildTurnContext(testDb.db, {
+      familyId: family.id,
+      conversationId: conversation.id,
+      memberIds: [mom.id],
+      upToMessageId: trigger.id,
+      prefixSenders: false,
+      threadRootId: root.id,
+    });
+    const contents = context.messages.map((m) => m.content);
+    expect(contents).toHaveLength(CONTEXT_MESSAGE_LIMIT);
+    expect(contents[0]).toBe("root");
+    expect(contents[1]).toBe("reply 6");
+    expect(contents.at(-1)).toBe(`reply ${CONTEXT_MESSAGE_LIMIT + 4}`);
+  });
+});
+
 describe("renderMentions", () => {
   it("renders known ids as handles and unknown ids generically", () => {
     const id = "0193b1d2-0000-7000-8000-000000000001";
@@ -253,6 +416,15 @@ describe("buildSystemPrompt", () => {
     });
     expect(prompt).not.toContain("Tutor mode");
     expect(prompt).not.toContain("A child or teen is reading");
+  });
+
+  it("tells the model it is in a thread only on a thread turn", () => {
+    const inThread = buildSystemPrompt({ ...base, persona: "", policy: soloPolicy("kid"), inThread: true });
+    expect(inThread).toContain(THREAD_LINE);
+    // The line describes the setting; the safety rules still come after it.
+    expect(inThread.indexOf(THREAD_LINE)).toBeLessThan(inThread.indexOf("Safety rules"));
+    const timeline = buildSystemPrompt({ ...base, persona: "", policy: soloPolicy("kid") });
+    expect(timeline).not.toContain(THREAD_LINE);
   });
 
   it("lists the parents' custom rules", () => {

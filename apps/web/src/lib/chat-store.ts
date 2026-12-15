@@ -366,6 +366,10 @@ export class ChatStore {
         }));
         return;
       case "agent.typing":
+        // The indicator belongs to the main timeline. A thread turn's reply
+        // lands in its thread, which this app can't show yet (PLAN.md §11
+        // step 8), so its typing would point at a reply that never appears here.
+        if (event.parentMessageId) return;
         this.#setTyping(event.conversationId, event.typing);
         return;
       case "conversation.updated":

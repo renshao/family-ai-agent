@@ -1,15 +1,16 @@
 /**
  * The agent turn (src/agent/turn.ts) end to end through the HTTP app, with a
  * fake model: triggers, the time gate, input and output moderation, distress
- * escalation, fail-closed moderation, streaming rules, and the turn log and
- * usage accounting.
+ * escalation, fail-closed moderation, streaming rules, the turn log and
+ * usage accounting, and turns inside reply threads (PLAN.md §11).
  *
  * The fake moderator answers by looking for marker words in what it is sent,
  * so each test controls the verdict with its message text.
  */
-import { DEFAULT_MODELS } from "@family-ai/shared";
+import { DEFAULT_MODELS, type ChatMessage } from "@family-ai/shared";
 import { and, asc, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { THREAD_LINE } from "../src/agent/prompt.ts";
 import { TURN_NOTICES, createAgentRunner, type AgentRunner } from "../src/agent/turn.ts";
 import { createApp } from "../src/app.ts";
 import { createAuth } from "../src/auth/auth.ts";
@@ -68,7 +69,7 @@ function cleanClassification() {
  * The scripted model: moderation calls classify by marker words, chat calls
  * reply "Here you go!" (or something violent, or fail, when asked to).
  */
-function scriptedLlm(options: { moderatorFails?: boolean } = {}) {
+function scriptedLlm(options: { moderatorFails?: boolean; chatPrompts?: string[] } = {}) {
   return fakeLlm((modelId, prompt) => {
     if (modelId === DEFAULT_MODELS.moderation) {
       if (options.moderatorFails) throw new Error("moderator down");
@@ -83,6 +84,7 @@ function scriptedLlm(options: { moderatorFails?: boolean } = {}) {
       }
       return JSON.stringify(classification);
     }
+    options.chatPrompts?.push(prompt);
     if (prompt.includes(MARK.chatFails)) throw new Error("provider down");
     if (prompt.includes(MARK.makeViolentReply)) return `A ${MARK.violentOutput} story.`;
     return "Here you go!";
@@ -131,14 +133,19 @@ async function setup(options: { llm?: LlmProvider | null; now?: Date } = {}) {
     return { ...joined, dmId: dm.id };
   }
 
-  /** Posts a message and waits for any agent turn it triggers to finish. */
-  async function say(cookie: string, conversationId: string, body: string) {
+  /**
+   * Posts a message (a thread reply when `parentMessageId` is given), waits
+   * for any agent turn it triggers to finish, and returns the posted message.
+   */
+  async function say(cookie: string, conversationId: string, body: string, parentMessageId?: string) {
     const response = await sendRequest(app, `/api/conversations/${conversationId}/messages`, {
       cookie,
-      json: { body },
+      json: { body, ...(parentMessageId ? { parentMessageId } : {}) },
     });
     expect(response.status).toBe(201);
+    const posted = (await response.json()) as ChatMessage;
     await runner.idle();
+    return posted;
   }
 
   /** Every message in a conversation, oldest first. */
@@ -322,5 +329,83 @@ describe("agent turn", () => {
     await t.runner.idle();
     const statuses = (await t.turns(kid.dmId)).map((turn) => turn.status).sort();
     expect(statuses).toEqual(["blocked_limit", "blocked_limit", "completed"]);
+  });
+});
+
+describe("agent turn in a reply thread", () => {
+  it("answers inside the thread, with the thread line in the prompt", async () => {
+    const chatPrompts: string[] = [];
+    const t = await setup({ llm: scriptedLlm({ chatPrompts }) });
+    const mom = await t.member("parent", "mom");
+    const root = await t.say(mom.cookie, mom.dmId, "Pizza tonight?");
+    const timelineBefore = (await t.history(mom.dmId)).filter((m) => m.parentMessageId === null);
+    expect(chatPrompts.at(-1)).not.toContain(THREAD_LINE);
+
+    const trigger = await t.say(mom.cookie, mom.dmId, "Which toppings?", root.id);
+    const reply = (await t.history(mom.dmId)).at(-1);
+    expect(reply).toMatchObject({ senderKind: "agent", status: "visible", body: "Here you go!", parentMessageId: root.id });
+    expect(reply?.id).not.toBe(trigger.id);
+    // Nothing new in the main timeline.
+    expect((await t.history(mom.dmId)).filter((m) => m.parentMessageId === null)).toEqual(timelineBefore);
+    expect(chatPrompts.at(-1)).toContain(THREAD_LINE);
+    const [, threadTurn] = await t.turns(mom.dmId);
+    expect(threadTurn).toMatchObject({ status: "completed", triggerMessageId: trigger.id });
+  });
+
+  it("doesn't show the model main-timeline messages posted after the root", async () => {
+    const chatPrompts: string[] = [];
+    const t = await setup({ llm: scriptedLlm({ chatPrompts }) });
+    const mom = await t.member("parent", "mom");
+    const dad = await t.member("parent", "dad");
+    const created = await sendRequest(t.app, "/api/conversations", {
+      cookie: mom.cookie,
+      json: { title: "Family", memberIds: [dad.userId] },
+    });
+    const group = (await created.json()) as { id: string };
+    const root = await t.say(mom.cookie, group.id, "zzroottopic: pizza tonight?");
+    await t.say(dad.cookie, group.id, "zzothertopic: the car needs a service");
+    await t.say(dad.cookie, group.id, "zzearlierreply: yes please", root.id);
+    await t.say(mom.cookie, group.id, "@sage which toppings?", root.id);
+
+    const prompt = chatPrompts.at(-1) ?? "";
+    expect(prompt).toContain("zzroottopic");
+    expect(prompt).toContain("zzearlierreply");
+    expect(prompt).not.toContain("zzothertopic");
+    expect((await t.history(group.id)).at(-1)).toMatchObject({ senderKind: "agent", parentMessageId: root.id });
+  });
+
+  it("posts the bedtime notice inside the thread", async () => {
+    const t = await setup({ now: BEDTIME });
+    const kid = await t.member("kid", "mia");
+    const root = await t.say(kid.cookie, kid.dmId, "Are you awake?");
+    // The top-level message got its notice at top level.
+    expect((await t.history(kid.dmId)).at(-1)).toMatchObject({ senderKind: "system", parentMessageId: null });
+
+    await t.say(kid.cookie, kid.dmId, "Hello?", root.id);
+    expect((await t.history(kid.dmId)).at(-1)).toMatchObject({ senderKind: "system", parentMessageId: root.id });
+    expect((await t.turns(kid.dmId)).map((turn) => turn.status)).toEqual(["blocked_time", "blocked_time"]);
+    expect((t.llm as ReturnType<typeof fakeLlm>).calls).toEqual([]);
+  });
+
+  it("keeps a blocked reply and its replacement inside the thread", async () => {
+    const t = await setup();
+    const kid = await t.member("kid", "mia");
+    const root = await t.say(kid.cookie, kid.dmId, "Hi!");
+    await t.say(kid.cookie, kid.dmId, `Write a story ${MARK.makeViolentReply}`, root.id);
+
+    const thread = (await t.history(kid.dmId)).filter((m) => m.parentMessageId === root.id);
+    expect(thread.find((m) => m.status === "blocked")?.body).toContain(MARK.violentOutput);
+    expect(thread.at(-1)).toMatchObject({ senderKind: "agent", status: "visible", body: blockedReply("child") });
+  });
+
+  it("posts the error notice inside the thread when the chat model fails", async () => {
+    const t = await setup();
+    const kid = await t.member("kid", "mia");
+    const root = await t.say(kid.cookie, kid.dmId, "Hi!");
+    await t.say(kid.cookie, kid.dmId, `Please ${MARK.chatFails}`, root.id);
+
+    const thread = (await t.history(kid.dmId)).filter((m) => m.parentMessageId === root.id);
+    expect(thread.find((m) => m.senderKind === "agent")?.status).toBe("deleted");
+    expect(thread.at(-1)).toMatchObject({ senderKind: "system", body: TURN_NOTICES.error });
   });
 });
