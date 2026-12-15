@@ -15,6 +15,7 @@ import { conversationMembers, conversations, messages, users } from "../db/schem
 import { ChatError, notFound } from "./errors.ts";
 import { loadMentions } from "./mentions.ts";
 import { toChatMessage } from "./serialize.ts";
+import { unreadRepliesByConversation } from "./threads.ts";
 import type { ChatServices } from "./services.ts";
 import type { Actor, ConversationRow, MembershipRow } from "./types.ts";
 
@@ -258,6 +259,9 @@ async function summarize(
     .orderBy(messages.conversationId, desc(messages.id));
   const lastMentions = await loadMentions(db, lastRows);
 
+  // Plus unread replies in threads the actor follows and hasn't muted.
+  const unreadReplies = await unreadRepliesByConversation(db, actor, ids);
+
   return rows.map(({ conversation, membership }) => {
     const last = lastRows.find((m) => m.conversationId === conversation.id);
     return {
@@ -269,7 +273,9 @@ async function summarize(
       createdBy: conversation.createdBy,
       lastMessageAt: (conversation.lastMessageAt ?? conversation.createdAt).toISOString(),
       lastMessage: last ? toChatMessage({ ...last, mentions: lastMentions.get(last.id) ?? [] }) : null,
-      unreadCount: unreadRows.find((u) => u.conversationId === conversation.id)?.count ?? 0,
+      unreadCount:
+        (unreadRows.find((u) => u.conversationId === conversation.id)?.count ?? 0) +
+        (unreadReplies.get(conversation.id) ?? 0),
       muted: membership.muted,
     };
   });

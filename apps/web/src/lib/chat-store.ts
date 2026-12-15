@@ -296,9 +296,13 @@ export class ChatStore {
     this.#readSent.set(conversationId, newest.id);
     const summary = this.#state.conversations[conversationId];
     if (summary && summary.unreadCount > 0) this.#putSummary({ ...summary, unreadCount: 0 });
-    void api(`/api/conversations/${conversationId}/read`, { json: { messageId: newest.id } }).catch(() => {
-      this.#readSent.delete(conversationId);
-    });
+    // The optimistic zero above is only right for the main timeline: unread
+    // replies in followed threads also count, so take the server's number.
+    void api(`/api/conversations/${conversationId}/read`, { json: { messageId: newest.id } })
+      .then(() => this.refreshConversation(conversationId))
+      .catch(() => {
+        this.#readSent.delete(conversationId);
+      });
   }
 
   // -- conversations ---------------------------------------------------------
@@ -375,6 +379,12 @@ export class ChatStore {
         return;
       case "thread.updated":
         this.#applyThreadSummary(event.conversationId, event.rootId, event.thread);
+        // A reply in a followed thread can change the unread badge; ask the server.
+        void this.refreshConversation(event.conversationId).catch(() => {});
+        return;
+      case "thread.read":
+        // Read on another of my devices: unread counts changed.
+        void this.refreshConversation(event.conversationId).catch(() => {});
         return;
     }
   }

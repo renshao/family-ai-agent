@@ -4,6 +4,9 @@
  *
  * Recipient rule, step by step (see {@link selectRecipients}):
  *   current, active members of the conversation
+ *   − for a thread reply: anyone who doesn't follow the thread, or muted it
+ *     (PLAN.md §11; followers are the root's author, repliers and members
+ *     @mentioned in a reply)
  *   − the sender
  *   − members who muted the conversation
  *   − members looking at the conversation right now (open WebSocket)
@@ -16,7 +19,7 @@
 import { renderMentions } from "@family-ai/shared";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import type { Database } from "../db/client.ts";
-import { conversationMembers, pushSubscriptions, users } from "../db/schema/index.ts";
+import { conversationMembers, pushSubscriptions, threadFollowers, users } from "../db/schema/index.ts";
 import { loadDirectory } from "../chat/directory.ts";
 import type { ConversationRow, StoredMessage } from "../chat/types.ts";
 import type { Realtime } from "../realtime/realtime.ts";
@@ -147,19 +150,34 @@ async function selectRecipients(
   conversation: ConversationRow,
 ): Promise<string[]> {
   // Current, active members who have not muted the conversation.
-  const rows = await db
-    .select({ userId: conversationMembers.userId })
-    .from(conversationMembers)
-    .innerJoin(users, eq(users.id, conversationMembers.userId))
-    .where(
-      and(
-        eq(conversationMembers.conversationId, conversation.id),
-        eq(conversationMembers.familyId, conversation.familyId),
-        isNull(conversationMembers.leftAt),
-        eq(conversationMembers.muted, false),
-        eq(users.status, "active"),
-      ),
-    );
+  const members = and(
+    eq(conversationMembers.conversationId, conversation.id),
+    eq(conversationMembers.familyId, conversation.familyId),
+    isNull(conversationMembers.leftAt),
+    eq(conversationMembers.muted, false),
+    eq(users.status, "active"),
+  );
+  const rows = message.parentMessageId
+    ? // A thread reply: of those, only the thread's unmuted followers.
+      await db
+        .select({ userId: conversationMembers.userId })
+        .from(conversationMembers)
+        .innerJoin(users, eq(users.id, conversationMembers.userId))
+        .innerJoin(
+          threadFollowers,
+          and(
+            eq(threadFollowers.rootMessageId, message.parentMessageId),
+            eq(threadFollowers.userId, conversationMembers.userId),
+            eq(threadFollowers.familyId, conversation.familyId),
+            eq(threadFollowers.muted, false),
+          ),
+        )
+        .where(members)
+    : await db
+        .select({ userId: conversationMembers.userId })
+        .from(conversationMembers)
+        .innerJoin(users, eq(users.id, conversationMembers.userId))
+        .where(members);
 
   const recipients: string[] = [];
   for (const { userId } of rows) {
@@ -181,14 +199,14 @@ async function selectRecipients(
 async function buildPayload(db: Database, message: StoredMessage, conversation: ConversationRow) {
   const directory = await loadDirectory(db, conversation.familyId);
   const senderName = senderDisplayName(message, directory);
-  const title =
-    conversation.kind === "group" && conversation.title
-      ? `${senderName} in ${conversation.title}`
-      : senderName;
+  const isReply = message.parentMessageId !== null;
+  const who = isReply ? `${senderName} replied` : senderName;
+  const title = conversation.kind === "group" && conversation.title ? `${who} in ${conversation.title}` : who;
   return {
     title,
     body: truncate(renderMentions(message.body, directory), PUSH_BODY_MAX_LENGTH),
-    url: `/c/${conversation.id}`,
+    // A reply opens its thread; the web app reads `?thread=` once it has a thread screen.
+    url: isReply ? `/c/${conversation.id}?thread=${message.parentMessageId}` : `/c/${conversation.id}`,
     conversationId: conversation.id,
   };
 }

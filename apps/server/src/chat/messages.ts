@@ -29,7 +29,14 @@ import { loadDirectory } from "./directory.ts";
 import { ChatError, notFound } from "./errors.ts";
 import { loadMentions, writeMentions } from "./mentions.ts";
 import { loadReactions } from "./reactions.ts";
-import { loadThreadSummaries, lockThreadRoot, publishThreadSummary } from "./threads.ts";
+import {
+  followThread,
+  loadThreadFollows,
+  loadThreadSummaries,
+  lockThreadRoot,
+  moveThreadReadMarker,
+  publishThreadSummary,
+} from "./threads.ts";
 import { toChatMessage } from "./serialize.ts";
 import type { ChatServices } from "./services.ts";
 import type { Actor, ConversationRow, MessageRow, StoredMessage } from "./types.ts";
@@ -84,6 +91,9 @@ export type PostMessageInput = {
  *    (top-level, same conversation and family, visible, not a notice).
  * 5. Resolve mentions against the family directory and store the body with
  *    `<@uuid>` tokens, plus one `message_mentions` row per mention.
+ *    For a reply, current members among the root's author, the sender and
+ *    the members @mentioned start following the thread, and the sender's
+ *    thread read marker moves to their own reply.
  * 6. For a main-timeline message only, bump `conversations.last_message_at`
  *    (sorts the conversation list). A reply doesn't: the list's preview and
  *    unread count describe the main timeline, and a conversation jumping to
@@ -128,9 +138,9 @@ export async function postMessage(chat: ChatServices, input: PostMessageInput): 
 
     // Step 4: a reply's root, checked and locked (family and conversation come from the lookup above).
     const parentMessageId = input.parentMessageId ?? null;
-    if (parentMessageId) {
-      await lockThreadRoot(tx, { familyId: input.familyId, conversationId: conversation.id, rootId: parentMessageId });
-    }
+    const root = parentMessageId
+      ? await lockThreadRoot(tx, { familyId: input.familyId, conversationId: conversation.id, rootId: parentMessageId })
+      : null;
 
     // Step 5: mentions, validated against this family's directory only.
     const directory = await loadDirectory(tx, input.familyId);
@@ -155,6 +165,27 @@ export async function postMessage(chat: ChatServices, input: PostMessageInput): 
       .returning();
     if (!row) throw new Error("Message insert returned no row.");
     await writeMentions(tx, row.id, input.familyId, mentions);
+
+    if (parentMessageId && root) {
+      // Followers: only CURRENT members (the audience), never the agent, so a
+      // member who left can't be pulled back into a thread's push or unread.
+      const followers = new Set<string>();
+      if (root.senderUserId && audience.includes(root.senderUserId)) followers.add(root.senderUserId);
+      if (senderUserId) followers.add(senderUserId);
+      for (const mention of mentions) {
+        if (mention.kind === "user" && audience.includes(mention.id)) followers.add(mention.id);
+      }
+      await followThread(tx, { familyId: input.familyId, rootId: parentMessageId, userIds: [...followers] });
+      // Whoever replies has evidently read the thread up to their own reply.
+      if (senderUserId) {
+        await moveThreadReadMarker(tx, {
+          familyId: input.familyId,
+          rootId: parentMessageId,
+          userId: senderUserId,
+          messageId: row.id,
+        });
+      }
+    }
 
     // Step 6: conversation ordering, main timeline only.
     if (parentMessageId) return { message: { ...row, mentions }, conversation };
@@ -392,6 +423,11 @@ export async function listMessages(
   const pageRows = rows.slice(0, page.limit).reverse();
   return {
     messages: await toClientMessages(chat.db, actor.familyId, pageRows, { withThreads: true }),
+    followedThreads: await loadThreadFollows(
+      chat.db,
+      actor,
+      pageRows.map((row) => row.id),
+    ),
     nextCursor: hasMore ? (pageRows[0]?.id ?? null) : null,
   };
 }
@@ -453,6 +489,7 @@ export async function listReplies(
   return {
     root: rootMessage!,
     replies: await toClientMessages(chat.db, actor.familyId, replyRows, { withThreads: false }),
+    follow: (await loadThreadFollows(chat.db, actor, [root.id]))[0] ?? null,
     nextCursor: hasMore ? (replyRows[0]?.id ?? null) : null,
   };
 }

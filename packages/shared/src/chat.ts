@@ -144,6 +144,27 @@ export const ThreadSummary = z.object({
 export type ThreadSummary = z.infer<typeof ThreadSummary>;
 
 /**
+ * The caller's own relation to a thread they follow. Per member, so it is
+ * only ever sent to that member (never in a room-wide event).
+ *
+ * A member follows a thread once they post its root (when the first reply
+ * arrives), reply in it, or are @mentioned in a reply. A muted thread stays
+ * followed but sends no push and adds nothing to unread counts.
+ */
+export const ThreadFollow = z.object({
+  /** The thread's root message. */
+  rootId: Id,
+  /** Whether the member muted this thread. */
+  muted: z.boolean(),
+  /**
+   * Visible replies from others the member hasn't read, sent since they
+   * started following (and since they joined). Always 0 while muted.
+   */
+  unreadCount: z.number().int().nonnegative(),
+});
+export type ThreadFollow = z.infer<typeof ThreadFollow>;
+
+/**
  * A message as sent to clients.
  *
  * Visibility rule for bodies: `body` is non-null ONLY when `status` is
@@ -198,6 +219,8 @@ export type ChatMessage = z.infer<typeof ChatMessage>;
 export const MessagePage = z.object({
   /** Messages, oldest first. */
   messages: z.array(ChatMessage),
+  /** The caller's follow state for threads rooted on this page that they follow; others are absent. */
+  followedThreads: z.array(ThreadFollow),
   /** Pass as `before` to load the next (older) page; null when there is no more history. */
   nextCursor: Id.nullable(),
 });
@@ -212,6 +235,8 @@ export const ThreadPage = z.object({
   root: ChatMessage,
   /** Replies, oldest first; the newest page unless `before` was given. */
   replies: z.array(ChatMessage),
+  /** The caller's follow state for this thread, or null if they don't follow it. */
+  follow: ThreadFollow.nullable(),
   /** Pass as `before` to load older replies; null when there are no more. */
   nextCursor: Id.nullable(),
 });
@@ -248,6 +273,20 @@ export const PostMessageRequest = z.object({
   parentMessageId: Id.optional(),
 });
 export type PostMessageRequest = z.infer<typeof PostMessageRequest>;
+
+/** Body of `POST /api/conversations/:id/messages/:rootId/replies/read`. */
+export const MarkThreadReadRequest = z.object({
+  /** Newest reply in this thread the member has now seen. The marker only ever moves forward. */
+  messageId: Id,
+});
+export type MarkThreadReadRequest = z.infer<typeof MarkThreadReadRequest>;
+
+/** Body of `PUT /api/conversations/:id/messages/:rootId/replies/mute`. */
+export const SetThreadMutedRequest = z.object({
+  /** True to silence the thread (no push, no unread); false to follow it normally. */
+  muted: z.boolean(),
+});
+export type SetThreadMutedRequest = z.infer<typeof SetThreadMutedRequest>;
 
 /** Body of `POST /api/conversations/:id/read`. */
 export const MarkReadRequest = z.object({
@@ -375,7 +414,7 @@ export const PushPayload = z.object({
   title: z.string(),
   /** Notification text: the message with mentions rendered, truncated. */
   body: z.string(),
-  /** App path to open when tapped, e.g. "/c/<conversationId>". */
+  /** App path to open when tapped, e.g. "/c/<conversationId>", or "/c/<conversationId>?thread=<rootId>" for a reply. */
   url: z.string(),
   /** Conversation id, used as the notification tag so one conversation shows one notification. */
   conversationId: Id,
@@ -468,6 +507,19 @@ export const RealtimeEvent = z.discriminatedUnion("type", [
     rootId: Id,
     /** The new summary, or null when no visible replies are left. */
     thread: ThreadSummary.nullable(),
+  }),
+  z.object({
+    /**
+     * The member's read marker in a thread moved forward. Sent only to that
+     * member's own devices, to sync unread counts.
+     */
+    type: z.literal("thread.read"),
+    /** Conversation of the thread. */
+    conversationId: Id,
+    /** The thread's root message. */
+    rootId: Id,
+    /** Their new read marker in the thread (a reply id). */
+    messageId: Id,
   }),
   z.object({
     /** A member's read marker moved forward (syncs unread counts across their devices). */

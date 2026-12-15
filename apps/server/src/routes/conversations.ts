@@ -13,6 +13,8 @@
  * - `GET    /api/conversations/:id/messages`             main-timeline page (`?before=&limit=`)
  * - `POST   /api/conversations/:id/messages`             post a message (or a thread reply)
  * - `GET    /api/conversations/:id/messages/:messageId/replies`  a thread: root + replies page
+ * - `POST   /api/conversations/:id/messages/:messageId/replies/read`  move my thread read marker
+ * - `PUT    /api/conversations/:id/messages/:messageId/replies/mute`  mute or unmute a thread for me
  * - `DELETE /api/conversations/:id/messages/:messageId`  hide my own message
  * - `PUT    /api/conversations/:id/messages/:messageId/reactions`  add my reaction (`{ key }`)
  * - `DELETE /api/conversations/:id/messages/:messageId/reactions`  remove my reaction (`{ key }`)
@@ -25,9 +27,11 @@ import {
   AddMembersRequest,
   CreateGroupRequest,
   MarkReadRequest,
+  MarkThreadReadRequest,
   MessagePageQuery,
   PostMessageRequest,
   SetMutedRequest,
+  SetThreadMutedRequest,
   ToggleReactionRequest,
   UpdateConversationRequest,
   type ConversationListResponse,
@@ -50,6 +54,7 @@ import { loadDirectory } from "../chat/directory.ts";
 import { ChatError, CHAT_ERROR_STATUS } from "../chat/errors.ts";
 import { hideMessage, listMessages, listReplies, markRead, postUserMessage } from "../chat/messages.ts";
 import { addReaction, removeReaction } from "../chat/reactions.ts";
+import { markThreadRead, setThreadMuted } from "../chat/thread-follows.ts";
 import { toChatMessage } from "../chat/serialize.ts";
 import type { ChatServices } from "../chat/services.ts";
 import type { Actor } from "../chat/types.ts";
@@ -157,6 +162,25 @@ export function chatRoutes(deps: { auth: Auth; chat: ChatServices }) {
     const query = MessagePageQuery.safeParse(c.req.query());
     if (!query.success) return invalid(c, query.error);
     return c.json(await listReplies(chat, actorOf(c), id, rootId.data, query.data));
+  });
+
+  app.post("/conversations/:id/messages/:messageId/replies/read", member, async (c) => {
+    const id = conversationId(c);
+    const rootId = IdParam.safeParse(c.req.param("messageId"));
+    if (!rootId.success) throw new ChatError("not_found", "Thread not found.");
+    const input = MarkThreadReadRequest.safeParse(await readJson(c));
+    if (!input.success) return invalid(c, input.error);
+    await markThreadRead(chat, actorOf(c), { conversationId: id, rootId: rootId.data }, input.data.messageId);
+    return c.body(null, 204);
+  });
+
+  app.put("/conversations/:id/messages/:messageId/replies/mute", member, async (c) => {
+    const id = conversationId(c);
+    const rootId = IdParam.safeParse(c.req.param("messageId"));
+    if (!rootId.success) throw new ChatError("not_found", "Thread not found.");
+    const input = SetThreadMutedRequest.safeParse(await readJson(c));
+    if (!input.success) return invalid(c, input.error);
+    return c.json(await setThreadMuted(chat, actorOf(c), { conversationId: id, rootId: rootId.data }, input.data.muted));
   });
 
   app.delete("/conversations/:id/messages/:messageId", member, async (c) => {
