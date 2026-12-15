@@ -2,15 +2,19 @@
  * The messages of one conversation: grouped by sender, with day separators,
  * distinct styling for the agent, placeholders for messages without a body
  * (pending, blocked, removed), a live streamed agent reply, a typing
- * indicator, and this device's not-yet-confirmed sends.
+ * indicator, reaction chips, and this device's not-yet-confirmed sends.
+ *
+ * Tapping a visible message opens its action sheet (reactions, remove).
  */
-import type { ChatMessage, DirectoryEntry } from "@family-ai/shared";
-import { AlertCircle, ShieldAlert, Trash2 } from "lucide-react";
-import { useState } from "react";
+import type { ChatMessage, DirectoryEntry, ReactionKey } from "@family-ai/shared";
+import { AlertCircle, ShieldAlert } from "lucide-react";
+import { useState, type KeyboardEvent, type MouseEvent } from "react";
 import type { OutgoingMessage } from "../lib/chat-store.ts";
-import { cn, formatTime } from "../lib/utils.ts";
+import { cn } from "../lib/utils.ts";
 import { AttachmentImages, SpeakButton } from "./MessageAttachments.tsx";
+import { MessageActions } from "./MessageActions.tsx";
 import { MessageBody } from "./MessageBody.tsx";
+import { ReactionChips } from "./ReactionChips.tsx";
 import { Avatar } from "./ui/avatar.tsx";
 import { Button } from "./ui/button.tsx";
 
@@ -37,6 +41,8 @@ export type MessageListProps = {
   meId: string;
   /** Hides one of my messages. */
   onHide: (messageId: string) => void;
+  /** Adds (`add = true`) or removes my reaction on a message. */
+  onReact: (messageId: string, key: ReactionKey, add: boolean) => void;
   /** Retries a failed send. */
   onRetry: (tempId: string) => void;
   /** Discards a failed send. */
@@ -46,7 +52,9 @@ export type MessageListProps = {
 /** Renders the message timeline. */
 export function MessageList(props: MessageListProps) {
   const agent = props.directory.find((e) => e.kind === "agent");
-  const [selected, setSelected] = useState<string | null>(null);
+  /** The message whose action sheet is open. */
+  const [actionsFor, setActionsFor] = useState<string | null>(null);
+  const actionsMessage = props.messages.find((m) => m.id === actionsFor && hasActions(m));
   const hasPendingAgent = props.messages.some((m) => m.status === "pending" && m.senderKind === "agent");
 
   return (
@@ -77,13 +85,10 @@ export function MessageList(props: MessageListProps) {
               mine={message.senderUserId === props.meId}
               stream={props.streams[message.id]}
               directory={props.directory}
+              directoryIndex={props.directoryIndex}
               meId={props.meId}
-              selected={selected === message.id}
-              onSelect={() => setSelected(selected === message.id ? null : message.id)}
-              onHide={() => {
-                setSelected(null);
-                props.onHide(message.id);
-              }}
+              onOpenActions={() => setActionsFor(message.id)}
+              onReact={(key, add) => props.onReact(message.id, key, add)}
             />
           </div>
         );
@@ -116,8 +121,27 @@ export function MessageList(props: MessageListProps) {
           <TypingBubble label={`${agent?.displayName ?? "Assistant"} is thinking`} />
         </div>
       )}
+
+      {actionsMessage && (
+        <MessageActions
+          message={actionsMessage}
+          meId={props.meId}
+          onReact={(key, add) => props.onReact(actionsMessage.id, key, add)}
+          onRemove={actionsMessage.senderUserId === props.meId ? () => props.onHide(actionsMessage.id) : undefined}
+          onClose={() => setActionsFor(null)}
+        />
+      )}
     </div>
   );
+}
+
+/**
+ * Whether a message has an action sheet: visible member and agent messages.
+ * System notices and placeholders (pending, withheld, removed) have nothing
+ * to react to.
+ */
+function hasActions(message: ChatMessage): boolean {
+  return message.status === "visible" && message.senderKind !== "system";
 }
 
 /** One message with optional sender header. */
@@ -129,10 +153,10 @@ function MessageRow(props: {
   mine: boolean;
   stream: string | undefined;
   directory: readonly DirectoryEntry[];
+  directoryIndex: ReadonlyMap<string, DirectoryEntry>;
   meId: string;
-  selected: boolean;
-  onSelect: () => void;
-  onHide: () => void;
+  onOpenActions: () => void;
+  onReact: (key: ReactionKey, add: boolean) => void;
 }) {
   const { message, mine } = props;
 
@@ -159,13 +183,29 @@ function MessageRow(props: {
             {props.sender?.displayName ?? "Someone"}
           </span>
         )}
-        <button
-          type="button"
-          // Only my own visible messages have actions (remove); others aren't tappable.
-          disabled={!mine || message.status !== "visible"}
-          onClick={props.onSelect}
+        <div
+          // Visible messages open the action sheet. A div, not a button, because
+          // bodies contain links, which can't be nested in a button.
+          {...(hasActions(message)
+            ? {
+                role: "button",
+                tabIndex: 0,
+                "aria-haspopup": "dialog" as const,
+                onClick: (event: MouseEvent<HTMLDivElement>) => {
+                  // Tapping a link follows it instead.
+                  if ((event.target as HTMLElement).closest("a")) return;
+                  props.onOpenActions();
+                },
+                onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
+                  if (event.key !== "Enter" && event.key !== " ") return;
+                  event.preventDefault();
+                  props.onOpenActions();
+                },
+              }
+            : {})}
           className={cn(
-            "rounded-2xl px-3.5 py-2 text-left text-base disabled:cursor-default",
+            "rounded-2xl px-3.5 py-2 text-left text-base select-text",
+            hasActions(message) && "cursor-pointer",
             mine && "rounded-br-md bg-indigo-600 text-white",
             !mine && isAgent && "rounded-bl-md border border-violet-200 bg-violet-50 text-neutral-900",
             !mine && !isAgent && "rounded-bl-md bg-neutral-100 text-neutral-900",
@@ -173,23 +213,17 @@ function MessageRow(props: {
           )}
         >
           <Content message={message} stream={props.stream} directory={props.directory} meId={props.meId} mine={mine} />
-        </button>
+        </div>
         {message.status === "visible" && <AttachmentImages attachments={message.attachments ?? []} alignEnd={mine} />}
         {isAgent && message.status === "visible" && message.body && <SpeakButton messageId={message.id} />}
-        {props.selected && (
-          <div className="mt-1 flex items-center gap-2 text-xs text-neutral-500">
-            {formatTime(message.createdAt)}
-            <Button
-              variant="ghost"
-              size="sm"
-              className="text-red-600"
-              onClick={() => {
-                if (window.confirm("Remove this message for everyone?")) props.onHide();
-              }}
-            >
-              <Trash2 className="size-4" /> Remove
-            </Button>
-          </div>
+        {message.status === "visible" && (
+          <ReactionChips
+            reactions={message.reactions}
+            meId={props.meId}
+            directoryIndex={props.directoryIndex}
+            alignEnd={mine}
+            onToggle={props.onReact}
+          />
         )}
       </div>
     </div>

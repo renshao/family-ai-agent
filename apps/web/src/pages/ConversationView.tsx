@@ -148,6 +148,9 @@ export function ConversationViewPage() {
           directoryIndex={directoryIndex}
           meId={meId}
           onHide={(messageId) => void store.hide(id, messageId).catch(() => window.alert("Couldn't remove that message."))}
+          onReact={(messageId, key, add) =>
+            void store.setReaction(id, messageId, key, add).catch(() => window.alert("Couldn't save that reaction."))
+          }
           onRetry={(tempId) => void store.retry(id, tempId)}
           onDiscard={(tempId) => store.discard(id, tempId)}
         />

@@ -16,10 +16,13 @@ import type {
   MeResponse,
   MessagePage,
   MessageReaction,
+  ReactionKey,
+  ReactionsResponse,
   RealtimeEvent,
   ThreadSummary,
 } from "@family-ai/shared";
 import { ApiError, api } from "./api.ts";
+import { addMyReaction, removeMyReaction } from "./reactions.ts";
 import { RealtimeClient, type RealtimeStatus } from "./realtime.ts";
 
 /** How long a typing indicator survives without an "off" event, in ms (agent crashed, socket lost). */
@@ -287,6 +290,31 @@ export class ChatStore {
       method: "DELETE",
     });
     this.#applyMessage(message);
+  }
+
+  /**
+   * Adds (`add = true`) or removes the member's reaction on a visible message.
+   * Shown at once; the server's answer (the full list) then replaces it, and
+   * a failure puts the previous reactions back.
+   *
+   * @throws ApiError when the server refuses, after restoring the previous state.
+   */
+  async setReaction(conversationId: string, messageId: string, key: ReactionKey, add: boolean): Promise<void> {
+    const message = this.#state.threads[conversationId]?.messages.find((m) => m.id === messageId);
+    if (!message || message.status !== "visible") return;
+    const before = message.reactions;
+    const meId = this.#state.me.id;
+    this.#applyReactions(conversationId, messageId, add ? addMyReaction(before, key, meId) : removeMyReaction(before, key, meId));
+    try {
+      const response = await api<ReactionsResponse>(`/api/conversations/${conversationId}/messages/${messageId}/reactions`, {
+        method: add ? "PUT" : "DELETE",
+        json: { key },
+      });
+      this.#applyReactions(conversationId, messageId, response.reactions);
+    } catch (error) {
+      this.#applyReactions(conversationId, messageId, before);
+      throw error;
+    }
   }
 
   /** Tells the server the member has seen everything loaded in this thread. */
