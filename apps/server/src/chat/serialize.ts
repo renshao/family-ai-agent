@@ -25,11 +25,15 @@ export function toChatMessage(message: StoredMessage): ChatMessage {
     senderKind: message.senderKind,
     senderUserId: message.senderUserId,
     turnId: message.turnId,
+    parentMessageId: message.parentMessageId,
     status: message.status,
     body: visible ? message.body : null,
     mentions: visible ? message.mentions : [],
     attachments: visible ? (message.attachments ?? []) : [],
     reactions: visible ? (message.reactions ?? []) : [],
+    // Kept for any status: a removed root keeps its thread. The summary
+    // describes the replies (each checked on its own), never the root's content.
+    thread: message.thread ?? null,
     createdAt: message.createdAt.toISOString(),
     editedAt: message.editedAt?.toISOString() ?? null,
   };

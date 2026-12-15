@@ -2,7 +2,7 @@
  * Row types used across the chat services, the push notifier and (from build
  * step 2) the agent loop.
  */
-import type { Mention, MessageAttachment, MessageReaction } from "@family-ai/shared";
+import type { Mention, MessageAttachment, MessageReaction, ThreadSummary } from "@family-ai/shared";
 import type { conversationMembers, conversations, messages } from "../db/schema/index.ts";
 
 /** A `conversations` row. */
@@ -34,6 +34,11 @@ export type StoredMessage = MessageRow & {
    * messages by `toChatMessage()`.
    */
   reactions?: MessageReaction[];
+  /**
+   * Summary of the reply thread under this message, when loaded (see
+   * `loadThreadSummaries()`). Omitted or null means no visible replies.
+   */
+  thread?: ThreadSummary | null;
 };
 
 /** The acting member, as far as the chat services need to know. */

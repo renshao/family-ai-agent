@@ -17,6 +17,7 @@ import type {
   MessagePage,
   MessageReaction,
   RealtimeEvent,
+  ThreadSummary,
 } from "@family-ai/shared";
 import { ApiError, api } from "./api.ts";
 import { RealtimeClient, type RealtimeStatus } from "./realtime.ts";
@@ -341,11 +342,15 @@ export class ChatStore {
         void this.refreshAll();
         return;
       case "message.created":
+        // Thread replies belong to their thread, not the main timeline; the
+        // root's summary arrives separately as `thread.updated`.
+        if (event.message.parentMessageId) return;
         this.#dropEchoedOutgoing(event.message);
         this.#applyMessage(event.message);
         this.#afterMessage(event.message, true);
         return;
       case "message.updated":
+        if (event.message.parentMessageId) return;
         this.#applyMessage(event.message);
         // A revealed agent reply can change unread counts; ask the server.
         void this.refreshConversation(event.message.conversationId).catch(() => {});
@@ -368,7 +373,20 @@ export class ChatStore {
       case "reaction.changed":
         this.#applyReactions(event.conversationId, event.messageId, event.reactions);
         return;
+      case "thread.updated":
+        this.#applyThreadSummary(event.conversationId, event.rootId, event.thread);
+        return;
     }
+  }
+
+  /** Replaces a loaded root message's thread summary (any status: removed roots keep their thread). */
+  #applyThreadSummary(conversationId: string, rootId: string, summary: ThreadSummary | null) {
+    const thread = this.#state.threads[conversationId];
+    if (!thread?.messages.some((m) => m.id === rootId)) return;
+    this.#putThread(conversationId, {
+      ...thread,
+      messages: thread.messages.map((m) => (m.id === rootId ? { ...m, thread: summary } : m)),
+    });
   }
 
   /**

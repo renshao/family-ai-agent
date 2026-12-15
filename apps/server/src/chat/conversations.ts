@@ -216,9 +216,11 @@ async function summarize(
     .from(conversationMembers)
     .where(and(inArray(conversationMembers.conversationId, ids), isNull(conversationMembers.leftAt)));
 
-  // Unread = visible messages from others, newer than the read marker, and
-  // sent since the actor (last) joined, so joining an old group does not
-  // flood them with "unread" history. UUIDv7 ids compare in time order.
+  // Unread = visible main-timeline messages from others, newer than the read
+  // marker, and sent since the actor (last) joined, so joining an old group
+  // does not flood them with "unread" history. UUIDv7 ids compare in time
+  // order. Thread replies don't count: the read marker only ever points at
+  // main-timeline messages, and replies interleave with them in time.
   const unreadRows = await db
     .select({ conversationId: messages.conversationId, count: sql<number>`count(*)::int` })
     .from(messages)
@@ -234,6 +236,7 @@ async function summarize(
         inArray(messages.conversationId, ids),
         eq(messages.familyId, actor.familyId),
         eq(messages.status, "visible"),
+        isNull(messages.parentMessageId),
         sql`${messages.senderUserId} IS DISTINCT FROM ${actor.id}`,
         sql`${messages.createdAt} >= ${conversationMembers.joinedAt}`,
         sql`(${conversationMembers.lastReadMessageId} IS NULL OR ${messages.id} > ${conversationMembers.lastReadMessageId})`,
@@ -241,11 +244,17 @@ async function summarize(
     )
     .groupBy(messages.conversationId);
 
-  // Newest message per conversation, for the preview line.
+  // Newest main-timeline message per conversation, for the preview line.
   const lastRows = await db
     .selectDistinctOn([messages.conversationId])
     .from(messages)
-    .where(and(inArray(messages.conversationId, ids), eq(messages.familyId, actor.familyId)))
+    .where(
+      and(
+        inArray(messages.conversationId, ids),
+        eq(messages.familyId, actor.familyId),
+        isNull(messages.parentMessageId),
+      ),
+    )
     .orderBy(messages.conversationId, desc(messages.id));
   const lastMentions = await loadMentions(db, lastRows);
 

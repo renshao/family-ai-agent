@@ -126,6 +126,24 @@ export const MessageReaction = z.object({
 export type MessageReaction = z.infer<typeof MessageReaction>;
 
 /**
+ * What a thread root shows in the main timeline instead of its replies
+ * ("3 replies · 5m ago"). Computed from VISIBLE replies only, so a pending,
+ * blocked or removed reply never changes it. Null on a message without any
+ * visible replies, and always null on a reply.
+ */
+export const ThreadSummary = z.object({
+  /** Number of visible replies. At least 1. */
+  replyCount: z.number().int().positive(),
+  /** When the newest visible reply was sent (ISO 8601). */
+  lastReplyAt: z.string(),
+  /** Members who posted visible replies, in order of their first reply. */
+  replierIds: z.array(Id),
+  /** Whether the agent posted a visible reply (it has no user id to list). */
+  agentReplied: z.boolean(),
+});
+export type ThreadSummary = z.infer<typeof ThreadSummary>;
+
+/**
  * A message as sent to clients.
  *
  * Visibility rule for bodies: `body` is non-null ONLY when `status` is
@@ -144,6 +162,11 @@ export const ChatMessage = z.object({
   senderUserId: Id.nullable(),
   /** The agent turn that produced it (agent replies and system notices), or null. */
   turnId: Id.nullable(),
+  /**
+   * Root of the reply thread this message is in, or null for a message in
+   * the main timeline. Threads are one level deep: a root is always top-level.
+   */
+  parentMessageId: Id.nullable(),
   /** Lifecycle state; see `MESSAGE_STATUSES`. */
   status: z.enum(MESSAGE_STATUSES),
   /** Text with `<@uuid>` mention tokens, or null unless `status` is `visible`. */
@@ -157,6 +180,13 @@ export const ChatMessage = z.object({
    * is `visible`.
    */
   reactions: z.array(MessageReaction),
+  /**
+   * The reply thread under this message, if it has visible replies. Kept
+   * even when the root itself is no longer visible (a removed root keeps
+   * its thread, like Slack): it says only that replies exist, nothing of the
+   * root's content.
+   */
+  thread: ThreadSummary.nullable(),
   /** When the message was sent (ISO 8601). */
   createdAt: z.string(),
   /** When the message was last edited (ISO 8601), or null if never. */
@@ -172,6 +202,20 @@ export const MessagePage = z.object({
   nextCursor: Id.nullable(),
 });
 export type MessagePage = z.infer<typeof MessagePage>;
+
+/**
+ * Response of `GET /api/conversations/:id/messages/:rootId/replies`: a
+ * thread's root and one page of its replies.
+ */
+export const ThreadPage = z.object({
+  /** The thread's root message (may be a placeholder if it was removed). */
+  root: ChatMessage,
+  /** Replies, oldest first; the newest page unless `before` was given. */
+  replies: z.array(ChatMessage),
+  /** Pass as `before` to load older replies; null when there are no more. */
+  nextCursor: Id.nullable(),
+});
+export type ThreadPage = z.infer<typeof ThreadPage>;
 
 /** Response of `PUT` and `DELETE /api/conversations/:id/messages/:messageId/reactions`. */
 export const ReactionsResponse = z.object({
@@ -197,12 +241,20 @@ export const PostMessageRequest = z.object({
    * against the family directory, never trusted.
    */
   body: z.string().trim().min(1).max(MESSAGE_BODY_MAX_LENGTH),
+  /**
+   * To reply in a thread: the thread's root, a visible, top-level member or
+   * agent message in this conversation. Omit to post in the main timeline.
+   */
+  parentMessageId: Id.optional(),
 });
 export type PostMessageRequest = z.infer<typeof PostMessageRequest>;
 
 /** Body of `POST /api/conversations/:id/read`. */
 export const MarkReadRequest = z.object({
-  /** Newest message the member has now seen. The read marker only ever moves forward. */
+  /**
+   * Newest main-timeline message the member has now seen (never a thread
+   * reply). The read marker only ever moves forward.
+   */
   messageId: Id,
 });
 export type MarkReadRequest = z.infer<typeof MarkReadRequest>;
@@ -402,6 +454,20 @@ export const RealtimeEvent = z.discriminatedUnion("type", [
     messageId: Id,
     /** All of the message's reactions now, as in {@link ChatMessage}. */
     reactions: z.array(MessageReaction),
+  }),
+  z.object({
+    /**
+     * A thread's summary changed: a reply became visible, or a reply was
+     * removed or withheld. Sent alongside the reply's own `message.created`
+     * or `message.updated`.
+     */
+    type: z.literal("thread.updated"),
+    /** Conversation of the thread. */
+    conversationId: Id,
+    /** The thread's root message. */
+    rootId: Id,
+    /** The new summary, or null when no visible replies are left. */
+    thread: ThreadSummary.nullable(),
   }),
   z.object({
     /** A member's read marker moved forward (syncs unread counts across their devices). */

@@ -10,8 +10,9 @@
  * - `POST   /api/conversations/:id/members`              add members (groups)
  * - `DELETE /api/conversations/:id/members/:userId`      remove a member, or leave (own id)
  * - `PUT    /api/conversations/:id/mute`                 mute or unmute push
- * - `GET    /api/conversations/:id/messages`             history page (`?before=&limit=`)
- * - `POST   /api/conversations/:id/messages`             post a message
+ * - `GET    /api/conversations/:id/messages`             main-timeline page (`?before=&limit=`)
+ * - `POST   /api/conversations/:id/messages`             post a message (or a thread reply)
+ * - `GET    /api/conversations/:id/messages/:messageId/replies`  a thread: root + replies page
  * - `DELETE /api/conversations/:id/messages/:messageId`  hide my own message
  * - `PUT    /api/conversations/:id/messages/:messageId/reactions`  add my reaction (`{ key }`)
  * - `DELETE /api/conversations/:id/messages/:messageId/reactions`  remove my reaction (`{ key }`)
@@ -47,7 +48,7 @@ import {
 } from "../chat/conversations.ts";
 import { loadDirectory } from "../chat/directory.ts";
 import { ChatError, CHAT_ERROR_STATUS } from "../chat/errors.ts";
-import { hideMessage, listMessages, markRead, postUserMessage } from "../chat/messages.ts";
+import { hideMessage, listMessages, listReplies, markRead, postUserMessage } from "../chat/messages.ts";
 import { addReaction, removeReaction } from "../chat/reactions.ts";
 import { toChatMessage } from "../chat/serialize.ts";
 import type { ChatServices } from "../chat/services.ts";
@@ -143,8 +144,19 @@ export function chatRoutes(deps: { auth: Auth; chat: ChatServices }) {
     const id = conversationId(c);
     const input = PostMessageRequest.safeParse(await readJson(c));
     if (!input.success) return invalid(c, input.error);
-    const message = await postUserMessage(chat, actorOf(c), id, input.data.body);
+    const message = await postUserMessage(chat, actorOf(c), id, input.data.body, {
+      parentMessageId: input.data.parentMessageId,
+    });
     return c.json(toChatMessage(message), 201);
+  });
+
+  app.get("/conversations/:id/messages/:messageId/replies", member, async (c) => {
+    const id = conversationId(c);
+    const rootId = IdParam.safeParse(c.req.param("messageId"));
+    if (!rootId.success) throw new ChatError("not_found", "Thread not found.");
+    const query = MessagePageQuery.safeParse(c.req.query());
+    if (!query.success) return invalid(c, query.error);
+    return c.json(await listReplies(chat, actorOf(c), id, rootId.data, query.data));
   });
 
   app.delete("/conversations/:id/messages/:messageId", member, async (c) => {

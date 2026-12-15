@@ -118,9 +118,14 @@ export type AgentRunner = {
  * Whether a member's message should start an agent turn:
  * any visible message in an agent DM, any in a group set to `always`, or a
  * group message that @mentions the agent.
+ *
+ * Thread replies never trigger a turn yet. The agent can't reply inside a
+ * thread or build a thread's context until that is built (PLAN.md §11, build
+ * step 5); until then it would answer in the main timeline out of context.
  */
 export function shouldTriggerTurn(message: StoredMessage, conversation: ConversationRow): boolean {
   if (message.senderKind !== "user" || message.status !== "visible" || !message.senderUserId) return false;
+  if (message.parentMessageId) return false;
   if (conversation.archivedAt) return false;
   if (conversation.kind === "agent_dm") return true;
   if (conversation.agentMode === "always") return true;
