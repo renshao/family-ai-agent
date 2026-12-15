@@ -9,7 +9,7 @@ import { ApiError, api } from "./lib/api.ts";
 import { ChatProvider, useChat } from "./lib/chat-context.tsx";
 import { syncPushSubscription } from "./lib/push.ts";
 import { startServiceWorker } from "./lib/pwa.ts";
-import { ConversationListPage } from "./pages/ConversationList.tsx";
+import { NoSelection, SplitLayout } from "./components/SplitLayout.tsx";
 import { ConversationViewPage } from "./pages/ConversationView.tsx";
 import { GroupInfoPage } from "./pages/GroupInfo.tsx";
 import { DeviceLinkPage } from "./pages/DeviceLink.tsx";
@@ -100,25 +100,28 @@ function SignedIn() {
   return (
     <ChatProvider me={me} onSignedOut={() => window.location.assign("/signin")}>
       <Routes>
-        <Route path="/" element={<ConversationListPage />} />
-        <Route path="/c/:id" element={<ConversationViewPage />} />
-        <Route path="/c/:id/info" element={<GroupInfoPage />} />
-        <Route path="/c/:id/t/:rootId" element={<ThreadViewPage />} />
-        <Route path="/new" element={<NewGroupPage />} />
-        <Route path="/me" element={<MePage />} />
-        {/* Parents' area. `/parents` is fixed: safety-alert notifications link to it. */}
-        <Route path="/parents" element={<ParentsOnly><ParentsHomePage /></ParentsOnly>} />
-        <Route path="/parents/flagged" element={<ParentsOnly><FlaggedPage /></ParentsOnly>} />
-        <Route path="/parents/approvals" element={<ParentsOnly><ApprovalsPage /></ParentsOnly>} />
-        <Route path="/parents/summaries" element={<ParentsOnly><SummariesPage /></ParentsOnly>} />
-        <Route path="/parents/audit" element={<ParentsOnly><AuditPage /></ParentsOnly>} />
-        <Route path="/parents/children/:id" element={<ParentsOnly><ChildDetailPage /></ParentsOnly>} />
-        <Route path="/parents/children/:id/c/:conversationId" element={<ParentsOnly><ChildConversationPage /></ParentsOnly>} />
-        <Route path="/parents/members" element={<ParentsOnly admin><MembersPage /></ParentsOnly>} />
-        <Route path="/parents/members/:id" element={<ParentsOnly admin><MemberSettingsPage /></ParentsOnly>} />
-        <Route path="/parents/family" element={<ParentsOnly><FamilyProfilePage /></ParentsOnly>} />
-        <Route path="/parents/agent" element={<ParentsOnly><AgentPersonaPage /></ParentsOnly>} />
-        <Route path="*" element={<Navigate to="/" replace />} />
+        {/* Every signed-in screen shares the split layout (conversation list sidebar when wide). */}
+        <Route element={<SplitLayout />}>
+          <Route path="/" element={<NoSelection />} />
+          <Route path="/c/:id" element={<ConversationViewPage />} />
+          <Route path="/c/:id/info" element={<GroupInfoPage />} />
+          <Route path="/c/:id/t/:rootId" element={<ThreadViewPage />} />
+          <Route path="/new" element={<NewGroupPage />} />
+          <Route path="/me" element={<MePage />} />
+          {/* Parents' area. `/parents` is fixed: safety-alert notifications link to it. */}
+          <Route path="/parents" element={<ParentsOnly><ParentsHomePage /></ParentsOnly>} />
+          <Route path="/parents/flagged" element={<ParentsOnly><FlaggedPage /></ParentsOnly>} />
+          <Route path="/parents/approvals" element={<ParentsOnly><ApprovalsPage /></ParentsOnly>} />
+          <Route path="/parents/summaries" element={<ParentsOnly><SummariesPage /></ParentsOnly>} />
+          <Route path="/parents/audit" element={<ParentsOnly><AuditPage /></ParentsOnly>} />
+          <Route path="/parents/children/:id" element={<ParentsOnly><ChildDetailPage /></ParentsOnly>} />
+          <Route path="/parents/children/:id/c/:conversationId" element={<ParentsOnly><ChildConversationPage /></ParentsOnly>} />
+          <Route path="/parents/members" element={<ParentsOnly admin><MembersPage /></ParentsOnly>} />
+          <Route path="/parents/members/:id" element={<ParentsOnly admin><MemberSettingsPage /></ParentsOnly>} />
+          <Route path="/parents/family" element={<ParentsOnly><FamilyProfilePage /></ParentsOnly>} />
+          <Route path="/parents/agent" element={<ParentsOnly><AgentPersonaPage /></ParentsOnly>} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Route>
       </Routes>
     </ChatProvider>
   );

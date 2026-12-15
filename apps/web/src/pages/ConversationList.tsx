@@ -1,11 +1,12 @@
 /**
- * Home screen: the member's conversations, with their private agent chat
- * pinned at the top, unread badges, and buttons for a new group and settings.
+ * The member's conversations, with their private agent chat pinned at the top,
+ * unread badges, and buttons for a new group and settings. It is the home screen
+ * on phones and the permanent left sidebar on wide windows (see `SplitLayout`).
  */
 import { renderMentions, type ChatMessage, type ConversationSummary, type DirectoryEntry } from "@family-ai/shared";
 import { BellOff, Plus, Settings, ShieldCheck } from "lucide-react";
 import { useMemo } from "react";
-import { Link } from "react-router";
+import { Link, useMatch } from "react-router";
 import { SetupBanner } from "../components/Banners.tsx";
 import { Screen } from "../components/Screen.tsx";
 import { Avatar } from "../components/ui/avatar.tsx";
@@ -92,8 +93,14 @@ function ConversationRow(props: {
 }) {
   const { conversation } = props;
   const unread = conversation.unreadCount > 0;
+  // Highlight the open conversation (also while in its info page or one of its threads).
+  const selected = useMatch("/c/:id/*")?.params.id === conversation.id;
   return (
-    <Link to={`/c/${conversation.id}`} className="flex min-h-18 items-center gap-3 px-4 py-3 active:bg-neutral-50">
+    <Link
+      to={`/c/${conversation.id}`}
+      aria-current={selected ? "page" : undefined}
+      className={cn("flex min-h-18 items-center gap-3 px-4 py-3 active:bg-neutral-50", selected && "lg:bg-indigo-50")}
+    >
       {conversation.kind === "agent_dm" ? (
         <Avatar entry={props.avatarEntry} size="lg" />
       ) : (
