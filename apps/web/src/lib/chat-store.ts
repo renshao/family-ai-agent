@@ -15,6 +15,7 @@ import type {
   DirectoryResponse,
   MeResponse,
   MessagePage,
+  MessageReaction,
   RealtimeEvent,
 } from "@family-ai/shared";
 import { ApiError, api } from "./api.ts";
@@ -364,7 +365,24 @@ export class ChatStore {
       case "read":
         if (event.userId === this.#state.me.id) void this.refreshConversation(event.conversationId).catch(() => {});
         return;
+      case "reaction.changed":
+        this.#applyReactions(event.conversationId, event.messageId, event.reactions);
+        return;
     }
+  }
+
+  /**
+   * Replaces a loaded message's reactions with the server's full list. Only
+   * visible messages carry reactions, so placeholders are left alone.
+   */
+  #applyReactions(conversationId: string, messageId: string, reactions: MessageReaction[]) {
+    const thread = this.#state.threads[conversationId];
+    const message = thread?.messages.find((m) => m.id === messageId);
+    if (!thread || !message || message.status !== "visible") return;
+    this.#putThread(conversationId, {
+      ...thread,
+      messages: thread.messages.map((m) => (m.id === messageId ? { ...m, reactions } : m)),
+    });
   }
 
   /**

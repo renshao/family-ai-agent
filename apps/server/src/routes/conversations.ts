@@ -13,6 +13,8 @@
  * - `GET    /api/conversations/:id/messages`             history page (`?before=&limit=`)
  * - `POST   /api/conversations/:id/messages`             post a message
  * - `DELETE /api/conversations/:id/messages/:messageId`  hide my own message
+ * - `PUT    /api/conversations/:id/messages/:messageId/reactions`  add my reaction (`{ key }`)
+ * - `DELETE /api/conversations/:id/messages/:messageId/reactions`  remove my reaction (`{ key }`)
  * - `POST   /api/conversations/:id/read`                 move my read marker
  *
  * Every body and query is validated with the zod schemas from
@@ -25,9 +27,11 @@ import {
   MessagePageQuery,
   PostMessageRequest,
   SetMutedRequest,
+  ToggleReactionRequest,
   UpdateConversationRequest,
   type ConversationListResponse,
   type DirectoryResponse,
+  type ReactionsResponse,
 } from "@family-ai/shared";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
@@ -44,6 +48,7 @@ import {
 import { loadDirectory } from "../chat/directory.ts";
 import { ChatError, CHAT_ERROR_STATUS } from "../chat/errors.ts";
 import { hideMessage, listMessages, markRead, postUserMessage } from "../chat/messages.ts";
+import { addReaction, removeReaction } from "../chat/reactions.ts";
 import { toChatMessage } from "../chat/serialize.ts";
 import type { ChatServices } from "../chat/services.ts";
 import type { Actor } from "../chat/types.ts";
@@ -149,6 +154,23 @@ export function chatRoutes(deps: { auth: Auth; chat: ChatServices }) {
     const message = await hideMessage(chat, actorOf(c), id, messageId.data);
     return c.json(toChatMessage(message));
   });
+
+  // Reactions: PUT adds and DELETE removes the caller's own reaction. Both are
+  // idempotent and answer with the message's reactions after the change.
+  for (const method of ["put", "delete"] as const) {
+    app[method]("/conversations/:id/messages/:messageId/reactions", member, async (c) => {
+      const id = conversationId(c);
+      const messageId = IdParam.safeParse(c.req.param("messageId"));
+      if (!messageId.success) throw new ChatError("not_found", "Message not found.");
+      const input = ToggleReactionRequest.safeParse(await readJson(c));
+      if (!input.success) return invalid(c, input.error);
+      const change = method === "put" ? addReaction : removeReaction;
+      const body: ReactionsResponse = {
+        reactions: await change(chat, actorOf(c), { conversationId: id, messageId: messageId.data }, input.data.key),
+      };
+      return c.json(body);
+    });
+  }
 
   app.post("/conversations/:id/read", member, async (c) => {
     const id = conversationId(c);

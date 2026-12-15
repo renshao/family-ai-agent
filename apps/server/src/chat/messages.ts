@@ -24,6 +24,7 @@ import { requireMembership, currentMemberIds } from "./conversations.ts";
 import { loadDirectory } from "./directory.ts";
 import { ChatError, notFound } from "./errors.ts";
 import { loadMentions, writeMentions } from "./mentions.ts";
+import { loadReactions } from "./reactions.ts";
 import { toChatMessage } from "./serialize.ts";
 import type { ChatServices } from "./services.ts";
 import type { Actor, ConversationRow, StoredMessage } from "./types.ts";
@@ -255,7 +256,13 @@ export async function updateMessage(chat: ChatServices, input: UpdateMessageInpu
     // Files the agent attached to its reply (e.g. a generated image) are
     // listed once the message is visible; toChatMessage() drops them otherwise.
     const files = (await listedAttachments(tx, input.familyId, [row.id])).get(row.id) ?? [];
-    return { before, after: { ...row, mentions, attachments: files.map(toMessageAttachment) }, conversation };
+    // Reactions survive a body change; toChatMessage() drops them if the message is no longer visible.
+    const reactions = (await loadReactions(tx, input.familyId, [row.id])).get(row.id) ?? [];
+    return {
+      before,
+      after: { ...row, mentions, attachments: files.map(toMessageAttachment), reactions },
+      conversation,
+    };
   });
 
   await publishSafely(chat, conversation.id, { type: "message.updated", message: toChatMessage(after) });
@@ -309,8 +316,9 @@ export async function hideMessage(
  * first within the page. Cursor pagination on the time-ordered UUIDv7 id.
  *
  * Visibility: current members see the whole history of the conversation,
- * including messages from before they joined (PLAN.md §9.4). Bodies of
- * non-visible messages are stripped by `toChatMessage()`.
+ * including messages from before they joined (PLAN.md §9.4). Bodies,
+ * attachments and reactions of non-visible messages are stripped by
+ * `toChatMessage()`.
  *
  * @throws ChatError `not_found` unless the actor is a current member.
  */
@@ -338,17 +346,17 @@ export async function listMessages(
   const hasMore = rows.length > page.limit;
   const pageRows = rows.slice(0, page.limit).reverse();
   const mentions = await loadMentions(chat.db, pageRows);
-  const files = await listedAttachments(
-    chat.db,
-    actor.familyId,
-    pageRows.filter((row) => row.status === "visible").map((row) => row.id),
-  );
+  // Attachments and reactions are only ever sent for visible messages, so only load those.
+  const visibleIds = pageRows.filter((row) => row.status === "visible").map((row) => row.id);
+  const files = await listedAttachments(chat.db, actor.familyId, visibleIds);
+  const reactions = await loadReactions(chat.db, actor.familyId, visibleIds);
   return {
     messages: pageRows.map((row) =>
       toChatMessage({
         ...row,
         mentions: mentions.get(row.id) ?? [],
         attachments: (files.get(row.id) ?? []).map(toMessageAttachment),
+        reactions: reactions.get(row.id) ?? [],
       }),
     ),
     nextCursor: hasMore ? (pageRows[0]?.id ?? null) : null,

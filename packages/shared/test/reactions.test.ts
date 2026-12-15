@@ -1,5 +1,6 @@
 /** The reaction emoji allowlist and the ReactionKey / ToggleReactionRequest schemas. */
 import { describe, expect, it } from "vitest";
+import { MessageReaction, RealtimeEvent } from "../src/chat.ts";
 import {
   QUICK_REACTION_EMOJI,
   REACTION_EMOJI,
@@ -57,5 +58,23 @@ describe("ToggleReactionRequest", () => {
 
   it("rejects a bare emoji string", () => {
     expect(ToggleReactionRequest.safeParse({ key: "🎉" }).success).toBe(false);
+  });
+});
+
+describe("MessageReaction and reaction.changed", () => {
+  const MIA = "0190a000-0000-7000-8000-000000000002";
+
+  it("never carries a reaction nobody added", () => {
+    expect(MessageReaction.safeParse({ key: { kind: "unicode", emoji: "👍" }, userIds: [] }).success).toBe(false);
+  });
+
+  it("parses a reaction.changed event", () => {
+    const event = {
+      type: "reaction.changed",
+      conversationId: "0190a000-0000-7000-8000-000000000010",
+      messageId: "0190a000-0000-7000-8000-000000000011",
+      reactions: [{ key: { kind: "unicode", emoji: "👍" }, userIds: [MIA] }],
+    };
+    expect(RealtimeEvent.parse(event)).toEqual(event);
   });
 });
