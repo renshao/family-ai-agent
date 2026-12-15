@@ -28,6 +28,7 @@ import { MembersPage } from "./pages/parents/Members.tsx";
 import { ParentsHomePage } from "./pages/parents/ParentsHome.tsx";
 import { SummariesPage } from "./pages/parents/Summaries.tsx";
 import { SignInPage } from "./pages/SignIn.tsx";
+import { ThreadViewPage } from "./pages/ThreadView.tsx";
 import { Page } from "./ui.tsx";
 
 /** The whole app. */
@@ -102,6 +103,7 @@ function SignedIn() {
         <Route path="/" element={<ConversationListPage />} />
         <Route path="/c/:id" element={<ConversationViewPage />} />
         <Route path="/c/:id/info" element={<GroupInfoPage />} />
+        <Route path="/c/:id/t/:rootId" element={<ThreadViewPage />} />
         <Route path="/new" element={<NewGroupPage />} />
         <Route path="/me" element={<MePage />} />
         {/* Parents' area. `/parents` is fixed: safety-alert notifications link to it. */}

@@ -4,13 +4,15 @@
  * (pending, blocked, removed), a live streamed agent reply, a typing
  * indicator, reaction chips, and this device's not-yet-confirmed sends.
  *
- * Tapping a visible message opens its action sheet (reactions, remove).
+ * Tapping a visible message opens its action sheet (reactions, reply in
+ * thread, remove). In the main timeline, a message with replies shows a link
+ * to its thread (PLAN.md §11); the list itself never shows replies inline.
  */
-import type { ChatMessage, DirectoryEntry, ReactionKey } from "@family-ai/shared";
-import { AlertCircle, ShieldAlert } from "lucide-react";
+import type { ChatMessage, DirectoryEntry, ReactionKey, ThreadFollow, ThreadSummary } from "@family-ai/shared";
+import { AlertCircle, BellOff, ChevronRight, ShieldAlert } from "lucide-react";
 import { useState, type KeyboardEvent, type MouseEvent } from "react";
 import type { OutgoingMessage } from "../lib/chat-store.ts";
-import { cn } from "../lib/utils.ts";
+import { cn, formatListTime } from "../lib/utils.ts";
 import { AttachmentImages, SpeakButton } from "./MessageAttachments.tsx";
 import { MessageActions } from "./MessageActions.tsx";
 import { MessageBody } from "./MessageBody.tsx";
@@ -43,6 +45,14 @@ export type MessageListProps = {
   onHide: (messageId: string) => void;
   /** Adds (`add = true`) or removes my reaction on a message. */
   onReact: (messageId: string, key: ReactionKey, add: boolean) => void;
+  /**
+   * Opens a message's reply thread. Given in the main timeline only: it adds
+   * thread links under roots and "Reply in thread" to the action sheet. A
+   * thread's own screen omits it, because threads are one level deep.
+   */
+  onOpenThread?: ((rootId: string) => void) | undefined;
+  /** My follow state by root id, for unread and muted marks on thread links. */
+  follows?: Readonly<Record<string, ThreadFollow>> | undefined;
   /** Retries a failed send. */
   onRetry: (tempId: string) => void;
   /** Discards a failed send. */
@@ -90,6 +100,17 @@ export function MessageList(props: MessageListProps) {
               onOpenActions={() => setActionsFor(message.id)}
               onReact={(key, add) => props.onReact(message.id, key, add)}
             />
+            {props.onOpenThread && message.thread && (
+              <ThreadLink
+                thread={message.thread}
+                follow={props.follows?.[message.id]}
+                mine={message.senderUserId === props.meId}
+                showsAvatars={message.senderUserId !== props.meId && (props.isGroup || message.senderKind === "agent")}
+                agent={agent}
+                directoryIndex={props.directoryIndex}
+                onOpen={() => props.onOpenThread?.(message.id)}
+              />
+            )}
           </div>
         );
       })}
@@ -127,6 +148,12 @@ export function MessageList(props: MessageListProps) {
           message={actionsMessage}
           meId={props.meId}
           onReact={(key, add) => props.onReact(actionsMessage.id, key, add)}
+          onReply={
+            // Only top-level member and agent messages can start a thread.
+            props.onOpenThread && actionsMessage.parentMessageId === null
+              ? () => props.onOpenThread?.(actionsMessage.id)
+              : undefined
+          }
           onRemove={actionsMessage.senderUserId === props.meId ? () => props.onHide(actionsMessage.id) : undefined}
           onClose={() => setActionsFor(null)}
         />
@@ -142,6 +169,57 @@ export function MessageList(props: MessageListProps) {
  */
 function hasActions(message: ChatMessage): boolean {
   return message.status === "visible" && message.senderKind !== "system";
+}
+
+/** Most replier avatars shown on a thread link. */
+const MAX_THREAD_AVATARS = 3;
+
+/**
+ * The link under a root message: who replied, how many replies, when the
+ * last one came, and whether there are replies I haven't read. Shown for
+ * removed roots too, since their thread stays readable.
+ */
+function ThreadLink(props: {
+  thread: ThreadSummary;
+  follow: ThreadFollow | undefined;
+  /** Right-align under my own messages. */
+  mine: boolean;
+  /** Indent past the avatar column, as the message above is. */
+  showsAvatars: boolean;
+  agent: DirectoryEntry | undefined;
+  directoryIndex: ReadonlyMap<string, DirectoryEntry>;
+  onOpen: () => void;
+}) {
+  const { thread, follow } = props;
+  const repliers = [
+    ...(thread.agentReplied && props.agent ? [props.agent] : []),
+    ...thread.replierIds.map((id) => props.directoryIndex.get(id)).filter((e): e is DirectoryEntry => e !== undefined),
+  ].slice(0, MAX_THREAD_AVATARS);
+  const unread = follow && !follow.muted ? follow.unreadCount : 0;
+  const count = `${thread.replyCount} ${thread.replyCount === 1 ? "reply" : "replies"}`;
+  return (
+    <div className={cn("mt-1 flex", props.mine ? "justify-end" : props.showsAvatars && "pl-9")}>
+      <button
+        type="button"
+        onClick={props.onOpen}
+        aria-label={`${count}${unread > 0 ? `, ${unread} new` : ""}. Open thread.`}
+        className="flex min-h-9 max-w-[80%] items-center gap-2 rounded-xl px-2 text-sm active:bg-neutral-100"
+      >
+        <span className="flex -space-x-1.5" aria-hidden>
+          {repliers.map((entry) => (
+            <Avatar key={entry.id} entry={entry} size="sm" className="size-5 text-[10px] ring-2 ring-white" />
+          ))}
+        </span>
+        <span className="font-medium text-indigo-600">{count}</span>
+        {unread > 0 && (
+          <span className="rounded-full bg-indigo-600 px-1.5 text-xs font-semibold text-white">{unread > 99 ? "99+" : unread} new</span>
+        )}
+        <span className="truncate text-xs text-neutral-400">{formatListTime(thread.lastReplyAt)}</span>
+        {follow?.muted && <BellOff className="size-3.5 shrink-0 text-neutral-400" aria-label="Muted" />}
+        <ChevronRight className="size-4 shrink-0 text-neutral-400" aria-hidden />
+      </button>
+    </div>
+  );
 }
 
 /** One message with optional sender header. */

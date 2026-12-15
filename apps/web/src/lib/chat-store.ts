@@ -1,11 +1,16 @@
 /**
  * Client-side chat state: the family directory, the member's conversations,
- * loaded message history, optimistic sends, streamed agent text and typing
- * indicators, kept current by the WebSocket.
+ * loaded main-timeline histories and reply threads, optimistic sends and
+ * reactions, streamed agent text and typing indicators, kept current by the
+ * WebSocket.
  *
  * The server is the source of truth. Realtime events are applied as they
  * arrive, and after every (re)connect the store refetches, so anything missed
  * while the phone was asleep is filled in.
+ *
+ * Two kinds of message list are kept apart, as on the server (PLAN.md §11):
+ * a conversation's main timeline ({@link History}, top-level messages only)
+ * and a reply thread ({@link ReplyThread}, one root and its replies).
  */
 import type {
   ChatMessage,
@@ -19,6 +24,8 @@ import type {
   ReactionKey,
   ReactionsResponse,
   RealtimeEvent,
+  ThreadFollow,
+  ThreadPage,
   ThreadSummary,
 } from "@family-ai/shared";
 import { ApiError, api } from "./api.ts";
@@ -40,11 +47,11 @@ export type OutgoingMessage = {
   failed: boolean;
 };
 
-/** Loaded history of one conversation. */
-export type Thread = {
-  /** Confirmed messages, oldest first (sorted by time-ordered id). */
+/** Loaded main timeline of one conversation (top-level messages; replies live in {@link ReplyThread}). */
+export type History = {
+  /** Confirmed top-level messages, oldest first (sorted by time-ordered id). */
   messages: ChatMessage[];
-  /** Messages still being sent by this device. */
+  /** Top-level messages still being sent by this device. */
   outbox: OutgoingMessage[];
   /** Cursor for older history, or null when everything is loaded. */
   nextCursor: string | null;
@@ -52,6 +59,32 @@ export type Thread = {
   status: "loading" | "ready" | "error";
   /** Whether an older page is being fetched. */
   loadingOlder: boolean;
+};
+
+/** Loaded reply thread: its root and replies. */
+export type ReplyThread = {
+  /** Conversation the thread is in. */
+  conversationId: string;
+  /** The root message (a placeholder if it was removed), or null until the first load. */
+  root: ChatMessage | null;
+  /** Confirmed replies, oldest first. */
+  replies: ChatMessage[];
+  /** Replies still being sent by this device. */
+  outbox: OutgoingMessage[];
+  /** Cursor for older replies, or null when everything is loaded. */
+  nextCursor: string | null;
+  /** Load state of the newest page. */
+  status: "loading" | "ready" | "error";
+  /** Whether an older page is being fetched. */
+  loadingOlder: boolean;
+};
+
+/** Where a message is posted: a conversation's main timeline, or a thread in it. */
+export type PostTarget = {
+  /** The conversation. */
+  conversationId: string;
+  /** The thread's root message, or null for the main timeline. */
+  rootId: string | null;
 };
 
 /** Everything the chat screens render from. Replaced (never mutated) on each change. */
@@ -64,11 +97,23 @@ export type ChatState = {
   conversations: Record<string, ConversationSummary>;
   /** Whether the conversation list has loaded at least once. */
   conversationsLoaded: boolean;
-  /** Loaded histories by conversation id. */
-  threads: Record<string, Thread>;
+  /** Loaded main timelines by conversation id. */
+  histories: Record<string, History>;
+  /** Loaded reply threads by root message id. */
+  replyThreads: Record<string, ReplyThread>;
+  /**
+   * The member's follow state for threads they follow, by root message id,
+   * as far as it is known from loaded pages. A root on a loaded page without
+   * an entry is a thread the member doesn't follow.
+   */
+  follows: Record<string, ThreadFollow>;
   /** Agent reply text streamed so far, by (pending) message id. */
   streams: Record<string, string>;
-  /** Conversations where the agent is currently working on a reply. */
+  /**
+   * Where the agent is currently working on a reply: keyed by conversation
+   * id for the main timeline, or by root message id for a thread (both are
+   * UUIDs, so they never collide).
+   */
   typing: Record<string, boolean>;
   /** WebSocket state. */
   connection: RealtimeStatus;
@@ -79,10 +124,12 @@ export class ChatStore {
   #state: ChatState;
   readonly #listeners = new Set<() => void>();
   readonly #realtime: RealtimeClient;
-  /** Conversation on screen (and visible), whose new messages are marked read at once. */
-  #viewing: string | null = null;
+  /** What is on screen (and visible): its new messages are marked read at once. */
+  #viewing: PostTarget | null = null;
   /** Newest message id we told the server we read, per conversation (avoids repeat calls). */
   readonly #readSent = new Map<string, string>();
+  /** Newest reply id we told the server we read, per thread root. */
+  readonly #threadReadSent = new Map<string, string>();
   readonly #typingTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   /**
@@ -95,7 +142,9 @@ export class ChatStore {
       directory: [],
       conversations: {},
       conversationsLoaded: false,
-      threads: {},
+      histories: {},
+      replyThreads: {},
+      follows: {},
       streams: {},
       typing: {},
       connection: "connecting",
@@ -138,19 +187,26 @@ export class ChatStore {
     for (const timer of this.#typingTimers.values()) clearTimeout(timer);
   }
 
-  /** Reloads the directory, the conversation list and every open thread's newest page. */
+  /** Reloads the directory, the conversation list, and the newest page of every open history and thread. */
   async refreshAll(): Promise<void> {
     await Promise.all([
       this.loadDirectory(),
       this.loadConversations(),
-      ...Object.keys(this.#state.threads).map((id) => this.loadNewest(id)),
+      ...Object.keys(this.#state.histories).map((id) => this.loadNewest(id)),
+      ...Object.entries(this.#state.replyThreads).map(([rootId, thread]) =>
+        this.loadNewestReplies({ conversationId: thread.conversationId, rootId }),
+      ),
     ]).catch((error: unknown) => console.warn("Refresh failed.", error));
   }
 
-  /** Marks which conversation is on screen (null when none). */
-  setViewing(conversationId: string | null): void {
-    this.#viewing = conversationId;
-    this.#realtime.setViewing(conversationId);
+  /**
+   * Marks what is on screen: a conversation's main timeline, one of its
+   * threads, or nothing (null). The server is told the conversation either
+   * way, so it skips push notifications for it.
+   */
+  setViewing(target: PostTarget | null): void {
+    this.#viewing = target;
+    this.#realtime.setViewing(target?.conversationId ?? null);
   }
 
   // -- loading ---------------------------------------------------------------
@@ -179,8 +235,11 @@ export class ChatStore {
       if (error instanceof ApiError && error.status === 404) {
         this.#set((s) => {
           const { [id]: _gone, ...conversations } = s.conversations;
-          const { [id]: _thread, ...threads } = s.threads;
-          return { conversations, threads };
+          const { [id]: _history, ...histories } = s.histories;
+          const replyThreads = Object.fromEntries(
+            Object.entries(s.replyThreads).filter(([, thread]) => thread.conversationId !== id),
+          );
+          return { conversations, histories, replyThreads };
         });
         return;
       }
@@ -188,108 +247,207 @@ export class ChatStore {
     }
   }
 
-  /** Loads a thread the first time it is opened. */
-  openThread(id: string): void {
-    if (!this.#state.threads[id]) void this.loadNewest(id);
+  /** Loads a conversation's main timeline the first time it is opened. */
+  openHistory(id: string): void {
+    if (!this.#state.histories[id]) void this.loadNewest(id);
   }
 
-  /** Fetches the newest page of a thread and merges it in. */
+  /** Fetches the newest page of a conversation's main timeline and merges it in. */
   async loadNewest(id: string): Promise<void> {
-    if (!this.#state.threads[id]) this.#putThread(id, emptyThread("loading"));
+    if (!this.#state.histories[id]) this.#putHistory(id, emptyHistory("loading"));
     try {
       const page = await api<MessagePage>(`/api/conversations/${id}/messages`);
-      const current = this.#state.threads[id];
+      const current = this.#state.histories[id];
       const known = current?.messages ?? [];
       const newestKnown = known.at(-1)?.id;
       const oldestFetched = page.messages[0]?.id;
       // If more arrived than one page holds, there is a gap: start over from this page.
       const gap = newestKnown !== undefined && oldestFetched !== undefined && page.nextCursor !== null && oldestFetched > newestKnown;
-      this.#putThread(id, {
-        ...(current ?? emptyThread("ready")),
+      this.#putHistory(id, {
+        ...(current ?? emptyHistory("ready")),
         messages: gap ? page.messages : mergeMessages(known, page.messages),
         nextCursor: gap || known.length === 0 ? page.nextCursor : (current?.nextCursor ?? null),
         status: "ready",
       });
+      this.#putFollows(page.messages, page.followedThreads);
     } catch (error) {
       if (error instanceof ApiError && error.status === 404) return this.refreshConversation(id);
-      this.#putThread(id, { ...(this.#state.threads[id] ?? emptyThread("error")), status: "error" });
+      this.#putHistory(id, { ...(this.#state.histories[id] ?? emptyHistory("error")), status: "error" });
     }
   }
 
-  /** Fetches the next older page of a thread. */
+  /** Fetches the next older page of a conversation's main timeline. */
   async loadOlder(id: string): Promise<void> {
-    const thread = this.#state.threads[id];
-    if (!thread?.nextCursor || thread.loadingOlder) return;
-    this.#putThread(id, { ...thread, loadingOlder: true });
+    const history = this.#state.histories[id];
+    if (!history?.nextCursor || history.loadingOlder) return;
+    this.#putHistory(id, { ...history, loadingOlder: true });
     try {
-      const page = await api<MessagePage>(`/api/conversations/${id}/messages?before=${thread.nextCursor}`);
-      const latest = this.#state.threads[id] ?? thread;
-      this.#putThread(id, {
+      const page = await api<MessagePage>(`/api/conversations/${id}/messages?before=${history.nextCursor}`);
+      const latest = this.#state.histories[id] ?? history;
+      this.#putHistory(id, {
         ...latest,
         messages: mergeMessages(page.messages, latest.messages),
         nextCursor: page.nextCursor,
         loadingOlder: false,
       });
+      this.#putFollows(page.messages, page.followedThreads);
     } catch {
-      this.#putThread(id, { ...(this.#state.threads[id] ?? thread), loadingOlder: false });
+      this.#putHistory(id, { ...(this.#state.histories[id] ?? history), loadingOlder: false });
+    }
+  }
+
+  /** Loads a reply thread the first time it is opened. */
+  openReplyThread(target: { conversationId: string; rootId: string }): void {
+    if (!this.#state.replyThreads[target.rootId]) void this.loadNewestReplies(target);
+  }
+
+  /** Fetches a thread's root and newest page of replies and merges them in. */
+  async loadNewestReplies(target: { conversationId: string; rootId: string }): Promise<void> {
+    const { conversationId, rootId } = target;
+    if (!this.#state.replyThreads[rootId]) this.#putReplyThread(rootId, emptyReplyThread(conversationId, "loading"));
+    try {
+      const page = await api<ThreadPage>(`/api/conversations/${conversationId}/messages/${rootId}/replies`);
+      const current = this.#state.replyThreads[rootId] ?? emptyReplyThread(conversationId, "ready");
+      const newestKnown = current.replies.at(-1)?.id;
+      const oldestFetched = page.replies[0]?.id;
+      // Same gap rule as the main timeline.
+      const gap = newestKnown !== undefined && oldestFetched !== undefined && page.nextCursor !== null && oldestFetched > newestKnown;
+      this.#putReplyThread(rootId, {
+        ...current,
+        root: page.root,
+        replies: gap ? page.replies : mergeMessages(current.replies, page.replies),
+        nextCursor: gap || current.replies.length === 0 ? page.nextCursor : current.nextCursor,
+        status: "ready",
+      });
+      this.#putFollow(rootId, page.follow);
+    } catch (error) {
+      // 404: the thread (or the conversation) is gone for this member.
+      if (error instanceof ApiError && error.status === 404) void this.refreshConversation(conversationId).catch(() => {});
+      const current = this.#state.replyThreads[rootId] ?? emptyReplyThread(conversationId, "error");
+      this.#putReplyThread(rootId, { ...current, status: "error" });
+    }
+  }
+
+  /** Fetches the next older page of a thread's replies. */
+  async loadOlderReplies(rootId: string): Promise<void> {
+    const thread = this.#state.replyThreads[rootId];
+    if (!thread?.nextCursor || thread.loadingOlder) return;
+    this.#putReplyThread(rootId, { ...thread, loadingOlder: true });
+    try {
+      const page = await api<ThreadPage>(
+        `/api/conversations/${thread.conversationId}/messages/${rootId}/replies?before=${thread.nextCursor}`,
+      );
+      const latest = this.#state.replyThreads[rootId] ?? thread;
+      this.#putReplyThread(rootId, {
+        ...latest,
+        replies: mergeMessages(page.replies, latest.replies),
+        nextCursor: page.nextCursor,
+        loadingOlder: false,
+      });
+    } catch {
+      this.#putReplyThread(rootId, { ...(this.#state.replyThreads[rootId] ?? thread), loadingOlder: false });
     }
   }
 
   // -- messages --------------------------------------------------------------
 
-  /** Sends a message, showing it immediately and confirming it when the server answers. */
-  async send(conversationId: string, body: string): Promise<void> {
+  /** Sends a message (a thread reply when `target.rootId` is set), showing it at once and confirming it when the server answers. */
+  async send(target: PostTarget, body: string): Promise<void> {
     const outgoing: OutgoingMessage = {
       tempId: `temp-${crypto.randomUUID()}`,
       body,
       createdAt: new Date().toISOString(),
       failed: false,
     };
-    this.#updateThread(conversationId, (t) => ({ ...t, outbox: [...t.outbox, outgoing] }));
-    await this.#deliver(conversationId, outgoing);
+    this.#updateOutbox(target, (outbox) => [...outbox, outgoing]);
+    await this.#deliver(target, outgoing);
   }
 
   /** Retries a failed send. */
-  async retry(conversationId: string, tempId: string): Promise<void> {
-    const outgoing = this.#state.threads[conversationId]?.outbox.find((o) => o.tempId === tempId);
+  async retry(target: PostTarget, tempId: string): Promise<void> {
+    const outgoing = this.#outboxOf(target).find((o) => o.tempId === tempId);
     if (!outgoing) return;
-    this.#updateThread(conversationId, (t) => ({
-      ...t,
-      outbox: t.outbox.map((o) => (o.tempId === tempId ? { ...o, failed: false } : o)),
-    }));
-    await this.#deliver(conversationId, outgoing);
+    this.#updateOutbox(target, (outbox) => outbox.map((o) => (o.tempId === tempId ? { ...o, failed: false } : o)));
+    await this.#deliver(target, outgoing);
   }
 
   /** Drops a failed send. */
-  discard(conversationId: string, tempId: string): void {
-    this.#updateThread(conversationId, (t) => ({ ...t, outbox: t.outbox.filter((o) => o.tempId !== tempId) }));
+  discard(target: PostTarget, tempId: string): void {
+    this.#updateOutbox(target, (outbox) => outbox.filter((o) => o.tempId !== tempId));
   }
 
-  async #deliver(conversationId: string, outgoing: OutgoingMessage) {
+  async #deliver(target: PostTarget, outgoing: OutgoingMessage) {
     try {
-      const message = await api<ChatMessage>(`/api/conversations/${conversationId}/messages`, {
-        json: { body: outgoing.body },
+      const message = await api<ChatMessage>(`/api/conversations/${target.conversationId}/messages`, {
+        json: { body: outgoing.body, ...(target.rootId ? { parentMessageId: target.rootId } : {}) },
       });
-      this.#updateThread(conversationId, (t) => ({
-        ...t,
-        outbox: t.outbox.filter((o) => o.tempId !== outgoing.tempId),
-        messages: mergeMessages(t.messages, [message]),
-      }));
-      this.#afterMessage(message);
+      this.#updateOutbox(target, (outbox) => outbox.filter((o) => o.tempId !== outgoing.tempId));
+      this.#applyMessage(message);
+      if (target.rootId) {
+        // Replying makes me follow the thread (server rule); pick up the new state.
+        void this.#refreshFollow({ conversationId: target.conversationId, rootId: target.rootId });
+      } else {
+        this.#afterMessage(message);
+      }
     } catch {
-      this.#updateThread(conversationId, (t) => ({
-        ...t,
-        outbox: t.outbox.map((o) => (o.tempId === outgoing.tempId ? { ...o, failed: true } : o)),
-      }));
+      this.#updateOutbox(target, (outbox) => outbox.map((o) => (o.tempId === outgoing.tempId ? { ...o, failed: true } : o)));
     }
   }
 
-  /** Hides one of the member's own messages. */
+  /** Hides one of the member's own messages (top-level or reply). */
   async hide(conversationId: string, messageId: string): Promise<void> {
     const message = await api<ChatMessage>(`/api/conversations/${conversationId}/messages/${messageId}`, {
       method: "DELETE",
     });
     this.#applyMessage(message);
+  }
+
+  /** Tells the server the member has seen everything loaded in this conversation's main timeline. */
+  markRead(conversationId: string): void {
+    const newest = this.#state.histories[conversationId]?.messages.at(-1);
+    if (!newest || this.#readSent.get(conversationId) === newest.id) return;
+    this.#readSent.set(conversationId, newest.id);
+    const summary = this.#state.conversations[conversationId];
+    if (summary && summary.unreadCount > 0) this.#putSummary({ ...summary, unreadCount: 0 });
+    // The optimistic zero above is only right for the main timeline: unread
+    // replies in followed threads also count, so take the server's number.
+    void api(`/api/conversations/${conversationId}/read`, { json: { messageId: newest.id } })
+      .then(() => this.refreshConversation(conversationId))
+      .catch(() => {
+        this.#readSent.delete(conversationId);
+      });
+  }
+
+  /**
+   * Tells the server the member has seen every loaded reply in a thread. Only
+   * followers have a read marker (reading doesn't make you follow), so this
+   * does nothing for a thread the member doesn't follow.
+   */
+  markThreadRead(rootId: string): void {
+    const thread = this.#state.replyThreads[rootId];
+    const follow = this.#state.follows[rootId];
+    const newest = thread?.replies.at(-1);
+    if (!thread || !follow || !newest || this.#threadReadSent.get(rootId) === newest.id) return;
+    this.#threadReadSent.set(rootId, newest.id);
+    if (follow.unreadCount > 0) this.#putFollow(rootId, { ...follow, unreadCount: 0 });
+    void api(`/api/conversations/${thread.conversationId}/messages/${rootId}/replies/read`, {
+      json: { messageId: newest.id },
+    })
+      // The conversation's unread count includes followed threads.
+      .then(() => this.refreshConversation(thread.conversationId))
+      .catch(() => {
+        this.#threadReadSent.delete(rootId);
+      });
+  }
+
+  /** Mutes or unmutes a thread for the member (muting a thread they don't follow creates a muted follow). */
+  async setThreadMuted(target: { conversationId: string; rootId: string }, muted: boolean): Promise<void> {
+    const follow = await api<ThreadFollow>(
+      `/api/conversations/${target.conversationId}/messages/${target.rootId}/replies/mute`,
+      { method: "PUT", json: { muted } },
+    );
+    this.#putFollow(target.rootId, follow);
+    void this.refreshConversation(target.conversationId).catch(() => {});
   }
 
   /**
@@ -300,7 +458,7 @@ export class ChatStore {
    * @throws ApiError when the server refuses, after restoring the previous state.
    */
   async setReaction(conversationId: string, messageId: string, key: ReactionKey, add: boolean): Promise<void> {
-    const message = this.#state.threads[conversationId]?.messages.find((m) => m.id === messageId);
+    const message = this.#findMessage(conversationId, messageId);
     if (!message || message.status !== "visible") return;
     const before = message.reactions;
     const meId = this.#state.me.id;
@@ -315,22 +473,6 @@ export class ChatStore {
       this.#applyReactions(conversationId, messageId, before);
       throw error;
     }
-  }
-
-  /** Tells the server the member has seen everything loaded in this thread. */
-  markRead(conversationId: string): void {
-    const newest = this.#state.threads[conversationId]?.messages.at(-1);
-    if (!newest || this.#readSent.get(conversationId) === newest.id) return;
-    this.#readSent.set(conversationId, newest.id);
-    const summary = this.#state.conversations[conversationId];
-    if (summary && summary.unreadCount > 0) this.#putSummary({ ...summary, unreadCount: 0 });
-    // The optimistic zero above is only right for the main timeline: unread
-    // replies in followed threads also count, so take the server's number.
-    void api(`/api/conversations/${conversationId}/read`, { json: { messageId: newest.id } })
-      .then(() => this.refreshConversation(conversationId))
-      .catch(() => {
-        this.#readSent.delete(conversationId);
-      });
   }
 
   // -- conversations ---------------------------------------------------------
@@ -373,32 +515,39 @@ export class ChatStore {
         // (Re)connected: fill in anything missed while disconnected.
         void this.refreshAll();
         return;
-      case "message.created":
-        // Thread replies belong to their thread, not the main timeline; the
-        // root's summary arrives separately as `thread.updated`.
-        if (event.message.parentMessageId) return;
-        this.#dropEchoedOutgoing(event.message);
-        this.#applyMessage(event.message);
-        this.#afterMessage(event.message, true);
+      case "message.created": {
+        const message = event.message;
+        this.#dropEchoedOutgoing(message);
+        this.#applyMessage(message);
+        if (message.parentMessageId) {
+          // A reply: the root's summary and the follow state arrive with
+          // `thread.updated`; here only mark it read if the thread is open.
+          if (this.#isViewingThread(message.parentMessageId)) this.markThreadRead(message.parentMessageId);
+        } else {
+          this.#afterMessage(message, true);
+        }
         return;
-      case "message.updated":
-        if (event.message.parentMessageId) return;
-        this.#applyMessage(event.message);
+      }
+      case "message.updated": {
+        const message = event.message;
+        this.#applyMessage(message);
+        if (message.parentMessageId) {
+          if (this.#isViewingThread(message.parentMessageId)) this.markThreadRead(message.parentMessageId);
+          return;
+        }
         // A revealed agent reply can change unread counts; ask the server.
-        void this.refreshConversation(event.message.conversationId).catch(() => {});
-        if (this.#isViewing(event.message.conversationId)) this.markRead(event.message.conversationId);
+        void this.refreshConversation(message.conversationId).catch(() => {});
+        if (this.#isViewingHistory(message.conversationId)) this.markRead(message.conversationId);
         return;
+      }
       case "message.delta":
         this.#set((s) => ({
           streams: { ...s.streams, [event.messageId]: (s.streams[event.messageId] ?? "") + event.delta },
         }));
         return;
       case "agent.typing":
-        // The indicator belongs to the main timeline. A thread turn's reply
-        // lands in its thread, which this app can't show yet (PLAN.md §11
-        // step 8), so its typing would point at a reply that never appears here.
-        if (event.parentMessageId) return;
-        this.#setTyping(event.conversationId, event.typing);
+        // A thread turn's indicator belongs to its thread, not the main timeline.
+        this.#setTyping(event.parentMessageId ?? event.conversationId, event.typing);
         return;
       case "conversation.updated":
         void this.refreshConversation(event.conversationId).catch(() => {});
@@ -410,25 +559,48 @@ export class ChatStore {
         this.#applyReactions(event.conversationId, event.messageId, event.reactions);
         return;
       case "thread.updated":
-        this.#applyThreadSummary(event.conversationId, event.rootId, event.thread);
-        // A reply in a followed thread can change the unread badge; ask the server.
+        this.#applyThreadSummary(event.rootId, event.thread);
+        // A reply in a followed thread can change the unread badges; ask the server.
         void this.refreshConversation(event.conversationId).catch(() => {});
+        this.#refreshFollowIfShown({ conversationId: event.conversationId, rootId: event.rootId });
         return;
       case "thread.read":
         // Read on another of my devices: unread counts changed.
         void this.refreshConversation(event.conversationId).catch(() => {});
+        this.#refreshFollowIfShown({ conversationId: event.conversationId, rootId: event.rootId });
         return;
     }
   }
 
-  /** Replaces a loaded root message's thread summary (any status: removed roots keep their thread). */
-  #applyThreadSummary(conversationId: string, rootId: string, summary: ThreadSummary | null) {
-    const thread = this.#state.threads[conversationId];
-    if (!thread?.messages.some((m) => m.id === rootId)) return;
-    this.#putThread(conversationId, {
-      ...thread,
-      messages: thread.messages.map((m) => (m.id === rootId ? { ...m, thread: summary } : m)),
-    });
+  /**
+   * Refetches the member's follow state for a thread whose root is loaded
+   * somewhere (main timeline or thread screen), so its unread badge stays
+   * right. Following follows server rules (posting the root, replying, being
+   * @mentioned), so asking beats guessing.
+   */
+  #refreshFollowIfShown(target: { conversationId: string; rootId: string }) {
+    const shown =
+      this.#state.replyThreads[target.rootId] !== undefined ||
+      this.#state.histories[target.conversationId]?.messages.some((m) => m.id === target.rootId);
+    if (shown) void this.#refreshFollow(target);
+  }
+
+  /** Fetches a thread's follow state (a one-reply page is the cheapest read that carries it). */
+  async #refreshFollow(target: { conversationId: string; rootId: string }): Promise<void> {
+    try {
+      const page = await api<ThreadPage>(
+        `/api/conversations/${target.conversationId}/messages/${target.rootId}/replies?limit=1`,
+      );
+      this.#putFollow(target.rootId, page.follow);
+      if (this.#isViewingThread(target.rootId)) this.markThreadRead(target.rootId);
+    } catch {
+      // Best effort: the next refresh corrects it.
+    }
+  }
+
+  /** Replaces a root message's thread summary wherever the root is loaded (any status: removed roots keep their thread). */
+  #applyThreadSummary(rootId: string, summary: ThreadSummary | null) {
+    this.#mapMessage(rootId, (m) => ({ ...m, thread: summary }));
   }
 
   /**
@@ -436,13 +608,7 @@ export class ChatStore {
    * visible messages carry reactions, so placeholders are left alone.
    */
   #applyReactions(conversationId: string, messageId: string, reactions: MessageReaction[]) {
-    const thread = this.#state.threads[conversationId];
-    const message = thread?.messages.find((m) => m.id === messageId);
-    if (!thread || !message || message.status !== "visible") return;
-    this.#putThread(conversationId, {
-      ...thread,
-      messages: thread.messages.map((m) => (m.id === messageId ? { ...m, reactions } : m)),
-    });
+    this.#mapMessage(messageId, (m) => (m.conversationId === conversationId && m.status === "visible" ? { ...m, reactions } : m));
   }
 
   /**
@@ -451,28 +617,45 @@ export class ChatStore {
    */
   #dropEchoedOutgoing(message: ChatMessage) {
     if (message.senderUserId !== this.#state.me.id) return;
-    const thread = this.#state.threads[message.conversationId];
-    if (!thread || thread.messages.some((m) => m.id === message.id)) return;
-    const index = thread.outbox.findIndex((o) => !o.failed);
+    const target = { conversationId: message.conversationId, rootId: message.parentMessageId };
+    const known = target.rootId
+      ? this.#state.replyThreads[target.rootId]?.replies
+      : this.#state.histories[target.conversationId]?.messages;
+    if (!known || known.some((m) => m.id === message.id)) return;
+    const outbox = this.#outboxOf(target);
+    const index = outbox.findIndex((o) => !o.failed);
     if (index === -1) return;
-    this.#putThread(message.conversationId, { ...thread, outbox: thread.outbox.filter((_, i) => i !== index) });
+    this.#updateOutbox(target, (current) => current.filter((_, i) => i !== index));
   }
 
-  /** Puts a message into its loaded thread and drops finished streams. */
+  /**
+   * Puts a message where it belongs (its conversation's main timeline, or its
+   * thread), refreshes the root copy on a thread screen, and drops finished streams.
+   */
   #applyMessage(message: ChatMessage) {
-    const thread = this.#state.threads[message.conversationId];
-    if (thread) this.#putThread(message.conversationId, { ...thread, messages: mergeMessages(thread.messages, [message]) });
+    if (message.parentMessageId) {
+      const thread = this.#state.replyThreads[message.parentMessageId];
+      if (thread) {
+        this.#putReplyThread(message.parentMessageId, { ...thread, replies: mergeMessages(thread.replies, [message]) });
+      }
+    } else {
+      const history = this.#state.histories[message.conversationId];
+      if (history) this.#putHistory(message.conversationId, { ...history, messages: mergeMessages(history.messages, [message]) });
+      // The same message may be open as a thread's root.
+      const thread = this.#state.replyThreads[message.id];
+      if (thread) this.#putReplyThread(message.id, { ...thread, root: message });
+      const summary = this.#state.conversations[message.conversationId];
+      if (summary?.lastMessage?.id === message.id) this.#putSummary({ ...summary, lastMessage: message });
+    }
     if (message.status !== "pending" && this.#state.streams[message.id] !== undefined) {
       this.#set((s) => {
         const { [message.id]: _done, ...streams } = s.streams;
         return { streams };
       });
     }
-    const summary = this.#state.conversations[message.conversationId];
-    if (summary?.lastMessage?.id === message.id) this.#putSummary({ ...summary, lastMessage: message });
   }
 
-  /** Updates the conversation preview and unread count after a new message. */
+  /** Updates the conversation preview and unread count after a new top-level message. */
   #afterMessage(message: ChatMessage, fromRealtime = false) {
     const summary = this.#state.conversations[message.conversationId];
     if (!summary) {
@@ -480,7 +663,7 @@ export class ChatStore {
       return;
     }
     const fromOther = message.senderUserId !== this.#state.me.id;
-    const viewing = this.#isViewing(message.conversationId);
+    const viewing = this.#isViewingHistory(message.conversationId);
     const newer = !summary.lastMessage || message.id >= summary.lastMessage.id;
     this.#putSummary({
       ...summary,
@@ -492,38 +675,132 @@ export class ChatStore {
     if (viewing) this.markRead(message.conversationId);
   }
 
-  #setTyping(conversationId: string, typing: boolean) {
-    const timer = this.#typingTimers.get(conversationId);
+  #setTyping(key: string, typing: boolean) {
+    const timer = this.#typingTimers.get(key);
     if (timer) clearTimeout(timer);
     if (typing) {
       this.#typingTimers.set(
-        conversationId,
-        setTimeout(() => this.#setTyping(conversationId, false), TYPING_TIMEOUT_MS),
+        key,
+        setTimeout(() => this.#setTyping(key, false), TYPING_TIMEOUT_MS),
       );
     }
-    this.#set((s) => ({ typing: { ...s.typing, [conversationId]: typing } }));
+    this.#set((s) => ({ typing: { ...s.typing, [key]: typing } }));
   }
 
-  #isViewing(conversationId: string): boolean {
-    return this.#viewing === conversationId && document.visibilityState === "visible";
+  /** Whether this conversation's main timeline is on screen right now. */
+  #isViewingHistory(conversationId: string): boolean {
+    return (
+      this.#viewing?.conversationId === conversationId &&
+      this.#viewing.rootId === null &&
+      document.visibilityState === "visible"
+    );
+  }
+
+  /** Whether this thread is on screen right now. */
+  #isViewingThread(rootId: string): boolean {
+    return this.#viewing?.rootId === rootId && document.visibilityState === "visible";
+  }
+
+  // -- state helpers ---------------------------------------------------------
+
+  /** A loaded message by id, from the conversation's main timeline or any of its open threads. */
+  #findMessage(conversationId: string, messageId: string): ChatMessage | undefined {
+    const inHistory = this.#state.histories[conversationId]?.messages.find((m) => m.id === messageId);
+    if (inHistory) return inHistory;
+    for (const thread of Object.values(this.#state.replyThreads)) {
+      if (thread.conversationId !== conversationId) continue;
+      if (thread.root?.id === messageId) return thread.root;
+      const reply = thread.replies.find((m) => m.id === messageId);
+      if (reply) return reply;
+    }
+    return undefined;
+  }
+
+  /** Applies `update` to every loaded copy of a message (main timeline, thread root, thread reply). */
+  #mapMessage(messageId: string, update: (message: ChatMessage) => ChatMessage) {
+    this.#set((s) => {
+      const histories = { ...s.histories };
+      for (const [id, history] of Object.entries(s.histories)) {
+        if (history.messages.some((m) => m.id === messageId)) {
+          histories[id] = { ...history, messages: history.messages.map((m) => (m.id === messageId ? update(m) : m)) };
+        }
+      }
+      const replyThreads = { ...s.replyThreads };
+      for (const [rootId, thread] of Object.entries(s.replyThreads)) {
+        const rootHit = thread.root?.id === messageId;
+        const replyHit = thread.replies.some((m) => m.id === messageId);
+        if (!rootHit && !replyHit) continue;
+        replyThreads[rootId] = {
+          ...thread,
+          root: rootHit && thread.root ? update(thread.root) : thread.root,
+          replies: replyHit ? thread.replies.map((m) => (m.id === messageId ? update(m) : m)) : thread.replies,
+        };
+      }
+      return { histories, replyThreads };
+    });
+  }
+
+  /** The outbox of a main timeline or thread. */
+  #outboxOf(target: PostTarget): OutgoingMessage[] {
+    return target.rootId
+      ? (this.#state.replyThreads[target.rootId]?.outbox ?? [])
+      : (this.#state.histories[target.conversationId]?.outbox ?? []);
+  }
+
+  /** Changes the outbox of a main timeline or thread. */
+  #updateOutbox(target: PostTarget, update: (outbox: OutgoingMessage[]) => OutgoingMessage[]) {
+    if (target.rootId) {
+      const thread = this.#state.replyThreads[target.rootId] ?? emptyReplyThread(target.conversationId, "loading");
+      this.#putReplyThread(target.rootId, { ...thread, outbox: update(thread.outbox) });
+    } else {
+      const history = this.#state.histories[target.conversationId] ?? emptyHistory("loading");
+      this.#putHistory(target.conversationId, { ...history, outbox: update(history.outbox) });
+    }
+  }
+
+  /**
+   * Records the follow state for the roots on a main-timeline page: the
+   * server lists only followed threads, so a root without an entry is one
+   * the member doesn't follow.
+   */
+  #putFollows(messages: readonly ChatMessage[], followed: readonly ThreadFollow[]) {
+    this.#set((s) => {
+      const follows = { ...s.follows };
+      for (const message of messages) delete follows[message.id];
+      for (const follow of followed) follows[follow.rootId] = follow;
+      return { follows };
+    });
+  }
+
+  /** Records one thread's follow state (null: not following). */
+  #putFollow(rootId: string, follow: ThreadFollow | null) {
+    this.#set((s) => {
+      const { [rootId]: _old, ...follows } = s.follows;
+      return { follows: follow ? { ...follows, [rootId]: follow } : follows };
+    });
   }
 
   #putSummary(summary: ConversationSummary) {
     this.#set((s) => ({ conversations: { ...s.conversations, [summary.id]: summary } }));
   }
 
-  #putThread(id: string, thread: Thread) {
-    this.#set((s) => ({ threads: { ...s.threads, [id]: thread } }));
+  #putHistory(id: string, history: History) {
+    this.#set((s) => ({ histories: { ...s.histories, [id]: history } }));
   }
 
-  #updateThread(id: string, update: (thread: Thread) => Thread) {
-    this.#putThread(id, update(this.#state.threads[id] ?? emptyThread("loading")));
+  #putReplyThread(rootId: string, thread: ReplyThread) {
+    this.#set((s) => ({ replyThreads: { ...s.replyThreads, [rootId]: thread } }));
   }
 }
 
-/** A thread with nothing loaded yet. */
-function emptyThread(status: Thread["status"]): Thread {
+/** A main timeline with nothing loaded yet. */
+function emptyHistory(status: History["status"]): History {
   return { messages: [], outbox: [], nextCursor: null, status, loadingOlder: false };
+}
+
+/** A reply thread with nothing loaded yet. */
+function emptyReplyThread(conversationId: string, status: ReplyThread["status"]): ReplyThread {
+  return { conversationId, root: null, replies: [], outbox: [], nextCursor: null, status, loadingOlder: false };
 }
 
 /**

@@ -205,7 +205,7 @@ async function buildPayload(db: Database, message: StoredMessage, conversation: 
   return {
     title,
     body: truncate(renderMentions(message.body, directory), PUSH_BODY_MAX_LENGTH),
-    // A reply opens its thread; the web app reads `?thread=` once it has a thread screen.
+    // A reply opens its thread: the web app sends `?thread=` on to the thread screen.
     url: isReply ? `/c/${conversation.id}?thread=${message.parentMessageId}` : `/c/${conversation.id}`,
     conversationId: conversation.id,
   };

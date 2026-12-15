@@ -1,32 +1,45 @@
 /**
- * One conversation: history (loading older pages as you scroll up), live
- * updates, the streamed agent reply and typing indicator, and the composer.
+ * One conversation's main timeline: history (loading older pages as you
+ * scroll up), live updates, the streamed agent reply and typing indicator,
+ * reactions, links into reply threads, and the composer.
+ *
+ * A push notification for a thread reply links to `/c/:id?thread=:rootId`
+ * (set by the server); that opens the thread screen instead.
  */
-import { isMinorRole, type ChatMessage } from "@family-ai/shared";
 import { Info } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Link, useParams } from "react-router";
-import { AskForTime } from "../components/AskForTime.tsx";
+import { useCallback, useEffect, useMemo } from "react";
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router";
 import { Composer } from "../components/Composer.tsx";
 import { MessageList } from "../components/MessageList.tsx";
 import { Screen } from "../components/Screen.tsx";
+import { TimeGatePrompt } from "../components/TimeGatePrompt.tsx";
 import { Button, buttonVariants } from "../components/ui/button.tsx";
 import { conversationTitle, useAgent, useChat, useChatStore, useDirectoryIndex } from "../lib/chat-context.tsx";
-import { timeGateNoticeKind } from "../lib/time-gate-notice.ts";
-
-/** Within this many px of the bottom counts as "at the bottom" (new messages keep it scrolled down). */
-const STICK_TO_BOTTOM_PX = 120;
-
-/** Within this many px of the top, older history is loaded. */
-const LOAD_OLDER_PX = 200;
+import { useChatScroll } from "../lib/use-chat-scroll.ts";
 
 /** The conversation screen. */
 export function ConversationViewPage() {
   const { id = "" } = useParams();
+  const [search] = useSearchParams();
+  const threadFromLink = search.get("thread");
+  if (threadFromLink) return <Navigate to={threadPath(id, threadFromLink)} replace />;
+  return <ConversationTimeline id={id} />;
+}
+
+/** Path of a thread's screen. */
+export function threadPath(conversationId: string, rootId: string): string {
+  return `/c/${conversationId}/t/${rootId}`;
+}
+
+/** The main timeline of conversation `id`. */
+function ConversationTimeline(props: { id: string }) {
+  const { id } = props;
   const store = useChatStore();
+  const navigate = useNavigate();
   const conversation = useChat((s) => s.conversations[id]);
   const loaded = useChat((s) => s.conversationsLoaded);
-  const thread = useChat((s) => s.threads[id]);
+  const history = useChat((s) => s.histories[id]);
+  const follows = useChat((s) => s.follows);
   const streams = useChat((s) => s.streams);
   const agentTyping = useChat((s) => s.typing[id] ?? false);
   const directory = useChat((s) => s.directory);
@@ -34,48 +47,28 @@ export function ConversationViewPage() {
   const directoryIndex = useDirectoryIndex();
   const agent = useAgent();
 
-  const body = useRef<HTMLDivElement>(null);
-  const atBottom = useRef(true);
-  /** Scroll height before an older page was prepended, to keep the view still. */
-  const heightBeforeOlder = useRef<number | null>(null);
-
   // Load history, and tell the server this conversation is on screen (no pushes for it).
   useEffect(() => {
-    store.openThread(id);
-    store.setViewing(id);
-    atBottom.current = true;
+    store.openHistory(id);
+    store.setViewing({ conversationId: id, rootId: null });
     return () => store.setViewing(null);
   }, [store, id]);
 
   // Everything loaded is now seen.
-  const newestId = thread?.messages.at(-1)?.id;
+  const newestId = history?.messages.at(-1)?.id;
   useEffect(() => {
     if (newestId && document.visibilityState === "visible") store.markRead(id);
   }, [store, id, newestId]);
 
-  // Keep position: stick to the bottom for new messages, stay still when older ones load.
-  const itemCount = (thread?.messages.length ?? 0) + (thread?.outbox.length ?? 0);
+  const itemCount = (history?.messages.length ?? 0) + (history?.outbox.length ?? 0);
   const streamLength = Object.values(streams).reduce((n, s) => n + s.length, 0);
-  useLayoutEffect(() => {
-    const el = body.current;
-    if (!el) return;
-    if (heightBeforeOlder.current !== null) {
-      el.scrollTop += el.scrollHeight - heightBeforeOlder.current;
-      heightBeforeOlder.current = null;
-    } else if (atBottom.current) {
-      el.scrollTop = el.scrollHeight;
-    }
-  }, [itemCount, streamLength, agentTyping]);
-
-  const onScroll = useCallback(() => {
-    const el = body.current;
-    if (!el) return;
-    atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_TO_BOTTOM_PX;
-    if (el.scrollTop < LOAD_OLDER_PX && thread?.nextCursor && !thread.loadingOlder) {
-      heightBeforeOlder.current = el.scrollHeight;
-      void store.loadOlder(id);
-    }
-  }, [store, id, thread?.nextCursor, thread?.loadingOlder]);
+  const loadOlder = useCallback(() => void store.loadOlder(id), [store, id]);
+  const scroll = useChatScroll({
+    screenKey: id,
+    contentKey: `${itemCount}:${streamLength}:${agentTyping}`,
+    canLoadOlder: Boolean(history?.nextCursor) && !history?.loadingOlder,
+    loadOlder,
+  });
 
   // Mention suggestions: the agent and the other people in this conversation.
   const candidates = useMemo(() => {
@@ -93,6 +86,7 @@ export function ConversationViewPage() {
 
   const title = conversation ? conversationTitle(conversation, agent) : "";
   const isGroup = conversation?.kind === "group";
+  const target = { conversationId: id, rootId: null };
 
   return (
     <Screen
@@ -114,22 +108,22 @@ export function ConversationViewPage() {
           </Link>
         )
       }
-      bodyRef={body}
-      onScroll={onScroll}
+      bodyRef={scroll.bodyRef}
+      onScroll={scroll.onScroll}
       footer={
         <Composer
           candidates={candidates}
           placeholder={isGroup ? `Message (type @${agent?.handle ?? "agent"} to ask ${agent?.displayName ?? "the agent"})` : `Message ${title}`}
           onSend={(text) => {
-            atBottom.current = true;
-            void store.send(id, text);
+            scroll.stickToBottom();
+            void store.send(target, text);
           }}
         />
       }
     >
-      {thread?.loadingOlder && <p className="py-2 text-center text-xs text-neutral-400">Loading earlier messages…</p>}
-      {thread?.status === "loading" && <p className="p-6 text-center text-neutral-500">Loading…</p>}
-      {thread?.status === "error" && (
+      {history?.loadingOlder && <p className="py-2 text-center text-xs text-neutral-400">Loading earlier messages…</p>}
+      {history?.status === "loading" && <p className="p-6 text-center text-neutral-500">Loading…</p>}
+      {history?.status === "error" && (
         <div className="flex flex-col items-center gap-2 p-6 text-center text-red-600">
           Couldn't load messages.
           <Button variant="outline" onClick={() => void store.loadNewest(id)}>
@@ -137,50 +131,32 @@ export function ConversationViewPage() {
           </Button>
         </div>
       )}
-      {thread && (
+      {history && (
         <MessageList
-          messages={thread.messages}
-          outbox={thread.outbox}
+          messages={history.messages}
+          outbox={history.outbox}
           streams={streams}
           agentTyping={agentTyping}
           isGroup={isGroup}
           directory={directory}
           directoryIndex={directoryIndex}
           meId={meId}
+          follows={follows}
+          onOpenThread={(rootId) => navigate(threadPath(id, rootId))}
           onHide={(messageId) => void store.hide(id, messageId).catch(() => window.alert("Couldn't remove that message."))}
           onReact={(messageId, key, add) =>
             void store.setReaction(id, messageId, key, add).catch(() => window.alert("Couldn't save that reaction."))
           }
-          onRetry={(tempId) => void store.retry(id, tempId)}
-          onDiscard={(tempId) => store.discard(id, tempId)}
+          onRetry={(tempId) => void store.retry(target, tempId)}
+          onDiscard={(tempId) => store.discard(target, tempId)}
         />
       )}
-      {thread && <TimeGatePrompt messages={thread.messages} meId={meId} />}
-      {thread?.status === "ready" && thread.messages.length === 0 && thread.outbox.length === 0 && !isGroup && (
+      {history && <TimeGatePrompt messages={history.messages} meId={meId} />}
+      {history?.status === "ready" && history.messages.length === 0 && history.outbox.length === 0 && !isGroup && (
         <p className="p-6 text-center text-sm text-neutral-500">
           This is your private chat with {title}. Only you can see it.
         </p>
       )}
     </Screen>
-  );
-}
-
-/**
- * Step 5: when the newest message is the assistant's "quiet time" or "out of
- * turns" notice in reply to this teen or kid, offer to ask a parent for more
- * time right there. Only for the member whose message triggered it (in a
- * group, the notice is about whoever asked), and dismissable.
- */
-function TimeGatePrompt(props: { messages: readonly ChatMessage[]; meId: string }) {
-  const role = useChat((s) => s.me.role);
-  const [dismissed, setDismissed] = useState<string | null>(null);
-  const last = props.messages.at(-1);
-  const kind = last ? timeGateNoticeKind(last) : null;
-  const trigger = props.messages.at(-2);
-  if (!last || !kind || !isMinorRole(role) || dismissed === last.id || trigger?.senderUserId !== props.meId) return null;
-  return (
-    <div className="px-4 pb-4">
-      <AskForTime kind={kind === "quiet_hours" ? "extra_time" : "extra_turns"} onClose={() => setDismissed(last.id)} />
-    </div>
   );
 }
