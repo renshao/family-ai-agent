@@ -1,9 +1,17 @@
 /**
- * Reaction chips under a message: each emoji with its count, highlighted
- * when the member added it. Tapping a chip adds or removes the member's own
- * reaction; the chip's label says who reacted. Reaction kinds this client
- * doesn't know are skipped (PLAN.md §11).
+ * The row under a message: reaction chips (each emoji with its count,
+ * highlighted when the member added it; tapping one toggles the member's own
+ * reaction) followed by an "add reaction" button, as in Slack.
+ *
+ * - Touch screens: the row appears once there is a reaction, and its add
+ *   button opens the action sheet. The first reaction comes from a long press.
+ * - Desktop (fine pointer): the row is always there, with the add button
+ *   (opens the emoji popover) and the reply / remove actions, because a
+ *   mouse click on the bubble no longer opens the sheet.
+ *
+ * Reaction kinds this client doesn't know are skipped (PLAN.md §11).
  */
+import { MessageSquareReply, SmilePlus, Trash2 } from "lucide-react";
 import type { DirectoryEntry, MessageReaction, ReactionKey } from "@family-ai/shared";
 import { renderableReactions } from "../lib/reactions.ts";
 import { cn } from "../lib/utils.ts";
@@ -20,14 +28,26 @@ export type ReactionChipsProps = {
   alignEnd: boolean;
   /** Adds (`add = true`) or removes the member's reaction. */
   onToggle: (key: ReactionKey, add: boolean) => void;
+  /** The "add reaction" button was pressed; receives the button so a popover can anchor to it. */
+  onAdd: (button: HTMLElement) => void;
+  /** Opens the message's reply thread; omitted where the message can't start one. */
+  onReply?: (() => void) | undefined;
+  /** Removes the message; only given for the member's own messages. */
+  onRemove?: (() => void) | undefined;
 };
 
-/** A row of reaction chips; renders nothing when there are none. */
+/** The chips and action buttons under one message. */
 export function ReactionChips(props: ReactionChipsProps) {
   const reactions = renderableReactions(props.reactions);
-  if (reactions.length === 0) return null;
+  // With no reactions the row is for desktops only; touch screens hide it entirely.
   return (
-    <div className={cn("mt-1 flex flex-wrap gap-1", props.alignEnd && "justify-end")}>
+    <div
+      className={cn(
+        "mt-1 flex-wrap items-center gap-1",
+        reactions.length === 0 ? "hidden pointer-fine:flex" : "flex",
+        props.alignEnd && "justify-end",
+      )}
+    >
       {reactions.map((reaction) => {
         const mine = reaction.userIds.includes(props.meId);
         const names = reaction.userIds.map((id) =>
@@ -51,6 +71,49 @@ export function ReactionChips(props: ReactionChipsProps) {
           </button>
         );
       })}
+      <RowButton label="Add reaction" onClick={(event) => props.onAdd(event.currentTarget)} bordered={reactions.length > 0}>
+        <SmilePlus className="size-4" />
+      </RowButton>
+      {props.onReply && (
+        <RowButton label="Reply in thread" onClick={props.onReply} desktopOnly>
+          <MessageSquareReply className="size-4" />
+        </RowButton>
+      )}
+      {props.onRemove && (
+        <RowButton label="Remove message" onClick={props.onRemove} desktopOnly danger>
+          <Trash2 className="size-4" />
+        </RowButton>
+      )}
     </div>
+  );
+}
+
+/** A small icon button at the end of the row. */
+function RowButton(props: {
+  label: string;
+  onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
+  children: React.ReactNode;
+  /** Outline it like a chip (used for the add button next to existing chips). */
+  bordered?: boolean;
+  /** Hidden on touch screens, where the action sheet offers the same action. */
+  desktopOnly?: boolean;
+  /** Red on hover, for destructive actions. */
+  danger?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={props.onClick}
+      aria-label={props.label}
+      title={props.label}
+      className={cn(
+        "items-center justify-center rounded-full text-neutral-400",
+        props.desktopOnly ? "hidden pointer-fine:flex" : "flex",
+        props.bordered ? "min-h-8 border border-neutral-200 bg-white px-2" : "size-7",
+        props.danger ? "hover:bg-red-50 hover:text-red-600" : "hover:bg-neutral-100 hover:text-neutral-700",
+      )}
+    >
+      {props.children}
+    </button>
   );
 }

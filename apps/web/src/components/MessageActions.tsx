@@ -1,5 +1,6 @@
 /**
- * The message action sheet, opened by tapping a message: one-tap quick
+ * The message action sheet, opened by long-pressing a message on a touch
+ * screen (as in Slack on iPhone): one-tap quick
  * reactions, the full curated emoji picker, and the actions that apply to
  * this message (reply in a thread, remove my own message).
  *
@@ -18,6 +19,11 @@ import { MessageSquareReply, SmilePlus, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { hasReacted } from "../lib/reactions.ts";
 import { cn, formatTime } from "../lib/utils.ts";
+
+/** Asks the member to confirm removing their message. Shared by the sheet and the desktop button. */
+export function confirmRemoval(): boolean {
+  return window.confirm("Remove this message for everyone?");
+}
 
 /** Props for {@link MessageActions}. */
 export type MessageActionsProps = {
@@ -130,7 +136,7 @@ export function MessageActions(props: MessageActionsProps) {
               <SheetButton
                 className="text-red-600"
                 onClick={() => {
-                  if (!window.confirm("Remove this message for everyone?")) return;
+                  if (!confirmRemoval()) return;
                   props.onClose();
                   props.onRemove?.();
                 }}

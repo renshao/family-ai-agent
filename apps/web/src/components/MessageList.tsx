@@ -4,8 +4,10 @@
  * (pending, blocked, removed), a live streamed agent reply, a typing
  * indicator, reaction chips, and this device's not-yet-confirmed sends.
  *
- * Tapping a visible message opens its action sheet (reactions, reply in
- * thread, remove). In the main timeline, a message with replies shows a link
+ * Long-pressing a visible message on a touch screen opens its action sheet
+ * (reactions, reply in thread, remove). With a mouse, the row under each
+ * message has an always-visible add-reaction button (emoji popover) plus
+ * reply and remove buttons, as in Slack on desktop. In the main timeline, a message with replies shows a link
  * to its thread (PLAN.md §11); the list itself never shows replies inline.
  */
 import type { ChatMessage, DirectoryEntry, ReactionKey, ThreadFollow, ThreadSummary } from "@family-ai/shared";
@@ -14,9 +16,11 @@ import { useState, type KeyboardEvent, type MouseEvent } from "react";
 import type { OutgoingMessage } from "../lib/chat-store.ts";
 import { cn, formatListTime } from "../lib/utils.ts";
 import { AttachmentImages, SpeakButton } from "./MessageAttachments.tsx";
-import { MessageActions } from "./MessageActions.tsx";
+import { useLongPress } from "../lib/use-long-press.ts";
+import { confirmRemoval, MessageActions } from "./MessageActions.tsx";
 import { MessageBody } from "./MessageBody.tsx";
 import { ReactionChips } from "./ReactionChips.tsx";
+import { ReactionPopover } from "./ReactionPopover.tsx";
 import { Avatar } from "./ui/avatar.tsx";
 import { Button } from "./ui/button.tsx";
 
@@ -65,6 +69,9 @@ export function MessageList(props: MessageListProps) {
   /** The message whose action sheet is open. */
   const [actionsFor, setActionsFor] = useState<string | null>(null);
   const actionsMessage = props.messages.find((m) => m.id === actionsFor && hasActions(m));
+  /** The desktop emoji popover: which message it is for and where its button is. */
+  const [pickerFor, setPickerFor] = useState<{ messageId: string; anchor: DOMRect } | null>(null);
+  const pickerMessage = props.messages.find((m) => m.id === pickerFor?.messageId && hasActions(m));
   const hasPendingAgent = props.messages.some((m) => m.status === "pending" && m.senderKind === "agent");
 
   return (
@@ -98,7 +105,23 @@ export function MessageList(props: MessageListProps) {
               directoryIndex={props.directoryIndex}
               meId={props.meId}
               onOpenActions={() => setActionsFor(message.id)}
+              onAddReaction={(button) =>
+                // Touch screens use the sheet's emoji row; a mouse gets the popover next to the button.
+                window.matchMedia("(pointer: coarse)").matches
+                  ? setActionsFor(message.id)
+                  : setPickerFor({ messageId: message.id, anchor: button.getBoundingClientRect() })
+              }
               onReact={(key, add) => props.onReact(message.id, key, add)}
+              onReply={
+                props.onOpenThread && message.parentMessageId === null ? () => props.onOpenThread?.(message.id) : undefined
+              }
+              onRemove={
+                message.senderUserId === props.meId
+                  ? () => {
+                      if (confirmRemoval()) props.onHide(message.id);
+                    }
+                  : undefined
+              }
             />
             {props.onOpenThread && message.thread && (
               <ThreadLink
@@ -142,6 +165,16 @@ export function MessageList(props: MessageListProps) {
           <Avatar entry={agent} size="sm" />
           <TypingBubble label={`${agent?.displayName ?? "Assistant"} is thinking`} />
         </div>
+      )}
+
+      {pickerFor && pickerMessage && (
+        <ReactionPopover
+          anchor={pickerFor.anchor}
+          reactions={pickerMessage.reactions}
+          meId={props.meId}
+          onReact={(key, add) => props.onReact(pickerMessage.id, key, add)}
+          onClose={() => setPickerFor(null)}
+        />
       )}
 
       {actionsMessage && (
@@ -234,10 +267,18 @@ function MessageRow(props: {
   directory: readonly DirectoryEntry[];
   directoryIndex: ReadonlyMap<string, DirectoryEntry>;
   meId: string;
+  /** Opens the touch action sheet (long press, or keyboard / screen-reader activation). */
   onOpenActions: () => void;
+  /** The add-reaction button was pressed; receives the button for popover anchoring. */
+  onAddReaction: (button: HTMLElement) => void;
   onReact: (key: ReactionKey, add: boolean) => void;
+  /** Opens this message's thread (desktop button); omitted where it can't start one. */
+  onReply?: (() => void) | undefined;
+  /** Removes this message after confirmation (desktop button); only for my own messages. */
+  onRemove?: (() => void) | undefined;
 }) {
   const { message, mine } = props;
+  const longPress = useLongPress(props.onOpenActions);
 
   if (message.senderKind === "system") {
     return (
@@ -265,16 +306,18 @@ function MessageRow(props: {
           </span>
         )}
         <div
-          // Visible messages open the action sheet. A div, not a button, because
-          // bodies contain links, which can't be nested in a button.
+          // Visible messages open the action sheet on a long press (touch). A div,
+          // not a button, because bodies contain links, which can't be nested in a button.
           {...(hasActions(message)
             ? {
+                ...longPress,
                 role: "button",
                 tabIndex: 0,
                 "aria-haspopup": "dialog" as const,
                 onClick: (event: MouseEvent<HTMLDivElement>) => {
-                  // Tapping a link follows it instead.
-                  if ((event.target as HTMLElement).closest("a")) return;
+                  // A real tap or mouse click does nothing (`detail` > 0); only keyboard or
+                  // screen-reader activation (`detail` 0) opens the sheet, so they can still react.
+                  if (event.detail > 0 || (event.target as HTMLElement).closest("a")) return;
                   props.onOpenActions();
                 },
                 onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
@@ -286,7 +329,8 @@ function MessageRow(props: {
             : {})}
           className={cn(
             "max-w-full rounded-2xl px-3.5 py-2 text-left text-base select-text",
-            hasActions(message) && "cursor-pointer",
+            // On touch, a long press must open the sheet, not start text selection or iOS's link preview.
+            hasActions(message) && "pointer-coarse:select-none pointer-coarse:[-webkit-touch-callout:none]",
             mine && "rounded-br-md bg-indigo-600 text-white",
             !mine && isAgent && "rounded-bl-md border border-violet-200 bg-violet-50 text-neutral-900",
             !mine && !isAgent && "rounded-bl-md bg-neutral-100 text-neutral-900",
@@ -304,6 +348,9 @@ function MessageRow(props: {
             directoryIndex={props.directoryIndex}
             alignEnd={mine}
             onToggle={props.onReact}
+            onAdd={props.onAddReaction}
+            onReply={props.onReply}
+            onRemove={props.onRemove}
           />
         )}
       </div>
