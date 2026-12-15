@@ -16,5 +16,6 @@ export * from "./policy.ts";
 export * from "./policy-defaults.ts";
 export * from "./policy-rules.ts";
 export * from "./policy-api.ts";
+export * from "./reactions.ts";
 export * from "./notices.ts";
 export * from "./device-links.ts";

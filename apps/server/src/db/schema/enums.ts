@@ -20,6 +20,7 @@ import {
   MODERATION_ACTIONS,
   MODERATION_STAGES,
   POLICY_GRANT_KINDS,
+  REACTION_KINDS,
   ROLES,
   SENDER_KINDS,
   TOOL_CALL_STATUSES,
@@ -34,6 +35,7 @@ export const agentModeEnum = pgEnum("agent_mode", AGENT_MODES);
 export const senderKindEnum = pgEnum("sender_kind", SENDER_KINDS);
 export const messageStatusEnum = pgEnum("message_status", MESSAGE_STATUSES);
 export const mentionedKindEnum = pgEnum("mentioned_kind", MENTIONED_KINDS);
+export const reactionKindEnum = pgEnum("reaction_kind", REACTION_KINDS);
 export const attachmentKindEnum = pgEnum("attachment_kind", ATTACHMENT_KINDS);
 export const attachmentSourceEnum = pgEnum("attachment_source", ATTACHMENT_SOURCES);
 export const attachmentModerationStatusEnum = pgEnum(

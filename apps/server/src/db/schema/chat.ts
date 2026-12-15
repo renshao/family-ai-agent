@@ -1,6 +1,6 @@
 /**
- * Chat (PLAN.md §5): conversations, membership, messages, mentions and
- * attachments.
+ * Chat (PLAN.md §5): conversations, membership, messages, mentions,
+ * attachments, emoji reactions and reply-thread followers.
  *
  * The `audience` column on messages is the basis of the visibility rule
  * (PLAN.md §5, "Visibility rule"): a message may enter the agent's context in
@@ -23,6 +23,7 @@ import { agentTurns } from "./agent.ts";
 import { createdAt, primaryId, timestamptz } from "./columns.ts";
 import {
   agentModeEnum,
+  reactionKindEnum,
   attachmentKindEnum,
   attachmentModerationStatusEnum,
   attachmentSourceEnum,
@@ -162,10 +163,18 @@ export const messages = pgTable(
      */
     audience: uuid("audience").array().notNull(),
 
-    /** Reserved for reply threads (post-MVP). Always null for now. */
-    parentMessageId: uuid("parent_message_id").references((): AnyPgColumn => messages.id, {
-      onDelete: "set null",
-    }),
+    /**
+     * Root of the reply thread this message belongs to; null for a message in
+     * the main timeline. Threads are one level deep, like Slack's: the root is
+     * always a top-level message (its own `parent_message_id` is null) in the
+     * same conversation and family. The posting service enforces that; no
+     * code path sets this column yet.
+     *
+     * No `ON DELETE` action: messages are hidden (`status`), never deleted on
+     * their own, and `set null` would silently turn replies into top-level
+     * messages. Deleting a conversation still removes every message in it.
+     */
+    parentMessageId: uuid("parent_message_id").references((): AnyPgColumn => messages.id),
 
     /** When the message was sent. */
     createdAt: createdAt(),
@@ -176,6 +185,11 @@ export const messages = pgTable(
   (t) => [
     // Main read path: a conversation's messages in order (ids are time-ordered).
     index("messages_conversation_idx").on(t.conversationId, t.id),
+    // Thread read path: a root's replies in order, and reply counts per root.
+    // Partial, because most messages are top-level and never looked up here.
+    index("messages_parent_idx")
+      .on(t.parentMessageId, t.id)
+      .where(sql`${t.parentMessageId} IS NOT NULL`),
     check(
       "messages_sender_user_matches_kind",
       sql`(${t.senderKind} = 'user') = (${t.senderUserId} IS NOT NULL)`,
@@ -250,4 +264,123 @@ export const attachments = pgTable(
     createdAt: createdAt(),
   },
   (t) => [index("attachments_message_idx").on(t.messageId)],
+);
+
+/**
+ * One member's emoji reaction on a message. A member can add several
+ * different reactions to one message, but each one only once.
+ *
+ * Shaped for two kinds of reaction (see `REACTION_KINDS`): a curated unicode
+ * emoji now, and a family's own custom emoji later. Exactly one of `emoji`
+ * and `custom_emoji_id` is set, matching `kind`. Which emoji are allowed is
+ * checked by the server against `REACTION_EMOJI`, not here, so the allowlist
+ * can later become a per-family setting without a migration.
+ */
+export const messageReactions = pgTable(
+  "message_reactions",
+  {
+    /** UUIDv7 primary key. A surrogate key, so what identifies a reaction can grow new kinds. */
+    id: primaryId(),
+
+    /** Family of the message, for family-scoped queries. */
+    familyId: uuid("family_id")
+      .notNull()
+      .references(() => families.id, { onDelete: "cascade" }),
+
+    /** The message reacted to. Reactions are only accepted on visible messages. */
+    messageId: uuid("message_id")
+      .notNull()
+      .references(() => messages.id, { onDelete: "cascade" }),
+
+    /** The member who reacted. Only human members react; the agent does not. */
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+
+    /** `unicode` today; `custom` once families can upload their own emoji. */
+    kind: reactionKindEnum("kind").notNull(),
+
+    /** The emoji for a `unicode` reaction, exactly as listed in `REACTION_EMOJI`. Null otherwise. */
+    emoji: text("emoji"),
+
+    /**
+     * For a future `custom` reaction: the family's custom emoji. Null for
+     * `unicode`. The foreign key (composite with `family_id`, so a reaction
+     * can never use another family's emoji) arrives with the `custom_emoji`
+     * table.
+     */
+    customEmojiId: uuid("custom_emoji_id"),
+
+    /** When the reaction was added. */
+    createdAt: createdAt(),
+  },
+  (t) => [
+    // Exactly one of the two payload columns, matching `kind`. Written as
+    // "is unicode" equalities so they stay correct, unchanged, once `custom`
+    // is added to the enum (a literal 'custom' can't be referenced before).
+    check("message_reactions_emoji_matches_kind", sql`(${t.kind} = 'unicode') = (${t.emoji} IS NOT NULL)`),
+    check(
+      "message_reactions_custom_matches_kind",
+      sql`(${t.kind} = 'unicode') = (${t.customEmojiId} IS NULL)`,
+    ),
+    // One of each reaction per member per message, which makes adding a
+    // reaction idempotent (INSERT ... ON CONFLICT DO NOTHING). One partial
+    // index per kind, each keyed on the column that kind uses. Both also
+    // serve "reactions for these messages" lookups by `message_id`.
+    uniqueIndex("message_reactions_unicode_idx")
+      .on(t.messageId, t.userId, t.emoji)
+      .where(sql`${t.emoji} IS NOT NULL`),
+    uniqueIndex("message_reactions_custom_idx")
+      .on(t.messageId, t.userId, t.customEmojiId)
+      .where(sql`${t.customEmojiId} IS NOT NULL`),
+  ],
+);
+
+/**
+ * Members following a reply thread. Followers get push notifications for new
+ * replies (instead of the whole conversation), and unread replies in threads
+ * they follow count toward the conversation's unread badge.
+ *
+ * A member follows a thread when they post its root, reply in it, or are
+ * @mentioned in it.
+ */
+export const threadFollowers = pgTable(
+  "thread_followers",
+  {
+    /** The thread's root message (always a top-level message). */
+    rootMessageId: uuid("root_message_id")
+      .notNull()
+      .references(() => messages.id, { onDelete: "cascade" }),
+
+    /** The following member. */
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+
+    /** Family of the thread, repeated here so every query can be scoped by family. */
+    familyId: uuid("family_id")
+      .notNull()
+      .references(() => families.id, { onDelete: "cascade" }),
+
+    /**
+     * Newest reply in this thread the member has seen; drives the thread's
+     * unread count. Null until they open the thread. Kept separately from
+     * `conversation_members.last_read_message_id` because replies interleave
+     * in time with the main timeline.
+     */
+    lastReadReplyId: uuid("last_read_reply_id").references((): AnyPgColumn => messages.id, {
+      onDelete: "set null",
+    }),
+
+    /** Whether the member muted push notifications for this thread. */
+    muted: boolean("muted").notNull().default(false),
+
+    /** When the member started following the thread. */
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.rootMessageId, t.userId] }),
+    // "Threads I follow" (unread badge per conversation).
+    index("thread_followers_user_idx").on(t.userId),
+  ],
 );

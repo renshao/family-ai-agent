@@ -51,6 +51,17 @@ export type MessageStatus = (typeof MESSAGE_STATUSES)[number];
 export const MENTIONED_KINDS = ["user", "agent"] as const;
 export type MentionedKind = (typeof MENTIONED_KINDS)[number];
 
+/**
+ * What a reaction is made of.
+ * - `unicode`: one emoji from the curated `REACTION_EMOJI` allowlist.
+ *
+ * Planned, not yet a value: `custom`, a family's own uploaded (moderated)
+ * emoji, stored in `message_reactions.custom_emoji_id`. Adding it is an
+ * `ALTER TYPE ... ADD VALUE`; the table is already shaped for it.
+ */
+export const REACTION_KINDS = ["unicode"] as const;
+export type ReactionKind = (typeof REACTION_KINDS)[number];
+
 /** Media type of an attachment. */
 export const ATTACHMENT_KINDS = ["image", "audio"] as const;
 export type AttachmentKind = (typeof ATTACHMENT_KINDS)[number];
